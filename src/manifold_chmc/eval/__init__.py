@@ -27,6 +27,7 @@ from .figures import (
     plot_fig2_branch_discovery,
     plot_fig3_inverse_design,
     plot_fig4_crease_patterns,
+    plot_fig5_verlet_and_s3,
 )
 from .visualize import (
     plot_benchmark_summary,
@@ -61,5 +62,6 @@ __all__ = [
     "plot_fig2_branch_discovery",
     "plot_fig3_inverse_design",
     "plot_fig4_crease_patterns",
+    "plot_fig5_verlet_and_s3",
     "generate_all_figures",
 ]

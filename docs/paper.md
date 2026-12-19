@@ -37,10 +37,10 @@ We resolve all three challenges within a single open, self-contained `JAX` (`flo
 ### 2.1 Triangulated `N5B8` Bar–Hinge Formulation
 Following Liu & Paulino (2017), each origami structure is represented as an oriented manifold triangle mesh $(V, F)$ with vertex coordinates $q \in \mathbb{R}^{3N}$, bar set $\mathcal{E}$ with rest lengths $L_e^0$, and interior fold/facet hinge quadruples $\mathcal{H} = \{(i, j, k, l)\}$ sharing edge $(j, k)$. Axial bar stretching energy is
 $$U_{\mathrm{bar}}(q) = \frac{1}{2}\sum_{e=(u,v)\in\mathcal{E}} k_e \left(\|q_v - q_u\|_2 - L_e^0\right)^2,$$
-where $\|\cdot\|_2$ uses a double-`where` zero-length guard so reverse-mode gradients remain finite even at degenerate states. For each hinge $(i, j, k, l)$ with edge vector $b = q_k - q_j$, triangle normals $m = (q_i - q_j) \times b$ and $n = b \times (q_l - q_j)$, the signed dihedral angle is computed via
+where the Euclidean norm is smoothly regularized as $\sqrt{\|q_v - q_u\|_2^2 + 10^{-18}}$ so reverse-mode gradients remain finite even at zero-length degenerate bars. For each hinge $(i, j, k, l)$ with edge vector $b = q_k - q_j$, triangle normals $m = (q_i - q_j) \times b$ and $n = b \times (q_l - q_j)$, the signed dihedral angle is computed via
 $$\phi = \operatorname{atan2}\!\left(\langle m \times n,\, \hat{b}\rangle,\, \langle m, n\rangle\right),$$
-guarded by a double-`where` check on $x^2 + y^2 > 10^{-48}$ to eliminate `0/0` NaNs for collapsed triangles. The rotational crease and facet-bending energy uses the smooth $2\pi$-periodic potential
-$$U_{\mathrm{hinge}}(q) = \sum_{h\in\mathcal{H}} k_h \left(1 - \cos(\phi_h(q) - \phi_h^0)\right).$$
+guarded by a double-`where` check on $x^2 + y^2 > 10^{-48}$ to eliminate `0/0` NaNs for collapsed triangles. The rotational crease and facet-bending energy uses the branch-cut-free wrapped quadratic potential
+$$U_{\mathrm{hinge}}(q) = \frac{1}{2}\sum_{h\in\mathcal{H}} k_h \left(\operatorname{wrap}(\phi_h(q) - \phi_h^0)\right)^2, \qquad \operatorname{wrap}(\delta) = \operatorname{atan2}(\sin\delta, \cos\delta).$$
 
 ### 2.2 Smooth $C^2$ Vertex–Face & Edge–Edge IPC Contact
 To prevent non-adjacent panels from intersecting while preserving $C^2$ smoothness for symplectic integration and second-order KKT Newton solves, we implement the Incremental Potential Contact (IPC) barrier (Li et al., 2020) over all topologically non-adjacent vertex–face pairs $\mathcal{P}_{\mathrm{VF}}$ (excluding vertices incident to the triangle) and non-adjacent edge–edge pairs $\mathcal{P}_{\mathrm{EE}}$ (excluding edges sharing a vertex):
@@ -183,9 +183,13 @@ Only `PT-CHMC (DEO)` crosses the $29.8\,k_B T$ snapping barriers, populating all
 
 ---
 
-## 6. Discussion & Honest Computational Limitations
+## 6. High-DOF Exact Verlet Acceleration (`507` DOFs), 3-Story `8`-Branch Scaling & Limitations
 
-Our CPU benchmarks reveal an honest algorithmic scaling boundary: while `RATTLE-CHMC` maintains $\sim 10^{-15}$ constraint satisfaction and $> 91\%$ acceptance up to $243$ DOFs ($M = 214$ constraints, $30{,}601$ contact pairs), wall-clock runtime grows from $0.66\text{ s}$ ($D = 27$) to $103.6\text{ s}$ ($D = 243$) due to two dense CPU operations: (1) dense $O(M^3)$ Cholesky factorization of $J(q)J(q)^\top$ inside `SHAKE`/`RATTLE`, and (2) all-pairs $O(F^2)$ VF/EE IPC evaluation. Because bar–hinge constraint Jacobians are locally banded ($O(1)$ nonzeros per row) and contact interactions are spatially local, replacing dense solves with sparse/banded Cholesky or matrix-free conjugate gradients and adding a GPU spatial hash / BVH broad-phase culling pass directly unlocks $1{,}000+$ DOF metamaterial sheets. On the physics side, incorporating plastic crease fatigue and dry panel friction remains valuable future work.
+![Figure 5: Verlet scaling to 507 DOFs and 3-story 8-branch tower](../exports/figures/fig5_verlet_scaling_and_s3_tower.png)
+
+*Figure 5: (A) Combining FSAL-Cholesky $O(M^2)$ chord-Newton `SHAKE` with $O(N)$ 3D spatial-hash Verlet broad-phase IPC culling (with exact intermediate-step triangle-inequality replay) accelerates `243`-DOF `RATTLE-CHMC` by $4.9\times$ (`103.6s -> 21.2s`, incl. JIT) and scales cleanly to `miura_6x6` (`507` DOFs, `462` constraints, `149,461` contact pairs pruned `6.6×`) in `61.5s` on CPU with $\max\|c\|_\infty = 5.23 \times 10^{-11}$ and zero self-intersections. (B) On a 3-story Kresling tower (`48` DOFs, $2^3 = 8$ topological states `DDD..CCC`), `PT-CHMC (DEO, K=10)` discovers **8/8 (`100%`)** branches (`66` round trips, flat `52–57%` swap ladder, `0` collisions), while all four baselines remain trapped at **1/8 (`12.5%`)**.*
+
+**Remaining Computational & Physical Limitations:** While exact Verlet broad-phase pruning eliminates the $O(F^2)$ contact bottleneck up to $507+$ DOFs, the dense $O(M^3)$ `cho_factor(J J^T)` Gram factorization will dominate past $M \approx 800$; replacing it with sparse/banded Cholesky or matrix-free preconditioned conjugate gradients unlocks $1{,}000\text{–}5{,}000+$ DOF sheets. On the mechanics side, incorporating dry Coulomb friction and cyclic crease plasticity remains valuable future work (see full roadmap in [`docs/complete_guide.md`](complete_guide.md)).
 
 ---
 

@@ -207,3 +207,27 @@
   - `exports/figures/fig4_crease_patterns.{png,svg}`
   - `docs/paper.md``docs/paper.tex``notebooks/manifold_chmc_colab.ipynb` (12 cells6 Python cells AST-verified).
 - **Verdict:** **Complete local research repository verified (`31/31` tests passingzero remotes100% locally committed).**
+
+## 2026-12-20 — Exact Verlet Broad-Phase + FSAL-Cholesky Chord-Newton Speed Upgrade (`507` DOFs)3-Story `8`-Branch TowerPresentation Deck & Complete Folder Monograph
+- **Goal:**
+  1. Implement exact $O(N)$ 3D spatial-hash broad-phase VF/EE contact culling (`build_broadphase_contact_pairs``filter_broadphase_pairs``verlet_skin_max_displacement` in `src/manifold_chmc/physics/contact.py`) with zero false negatives and triangle-inequality Verlet exactness.
+  2. Upgrade `src/manifold_chmc/samplers/rattle_chmc.py` with FSAL-Cholesky $O(M^2)$ chord-Newton `SHAKE` (plus rare full-Newton polish at `stop_tol`) and exact Verlet-skin chunk-replay sampling (`run_verlet_chmc_chains`tracking intermediate-step box excursion with deterministic replay on skin violation and static sentinel-vertex padding for single JIT compilation).
+  3. Benchmark high-DOF scaling (`243 -> 363 -> 507` DOFsarchived in `docs/high_dof_verlet_scaling.json`) and 3-story (`48`-DOF`2^3 = 8`-branch) 5-method Kresling branch coverage (archived in `docs/kresling_s3_branches.json`).
+  4. Generate Figure 5 (`exports/figures/fig5_verlet_scaling_and_s3_tower.{png,svg}`)write the ISEF/thesis presentation deck & 15-question defense guide (`docs/presentation_and_qa.md`)and write the exhaustive folder-wide master guide (`docs/complete_guide.md`).
+
+### Measured Results (2026-12-20Apple Silicon arm64Python 3.15.0JAX 0.12.1float64)
+- **Full unbroken verification suite:** `.venv/bin/pytest -v -s`: **32/32 PASSED** in `173.97s` (`0:02:53`).
+- **Spatial-hash broad-phase exactness (`miura_2x2``kresling_s2``stent_wb`):** exact set identity vs. brute-force AABB filtering (`0` false negatives) for both single states and multi-chain envelopes; IPC energy error `< 1e-13`reverse-mode gradient error `< 1e-12`; `run_verlet_chmc_chains` verified with forced replay (`skin = 0.05 -> 1.153``acc = 0.950`).
+- **Single-step `RATTLE` speedup (FSAL-Cholesky chord-SHAKE + broad-phase vs. baseline):**
+  - `miura_4x4` (`243` DOFs`214` constraints): `4.25 ms` → **`0.93 ms`** (`4.6×` faster`|q_old - q_new| = 5.43e-13`).
+  - `miura_5x5` (`363` DOFs`326` constraints): `10.42 ms` → **`1.58 ms`** (`6.6×` faster`|q_old - q_new| = 2.71e-12`).
+  - `miura_6x6` (`507` DOFs`462` constraints): `22.47 ms` → **`2.97 ms`** (`7.6×` faster`|q_old - q_new| = 8.37e-13`).
+- **End-to-end exact `run_verlet_chmc_chains` scaling (`8` chains × `120` samples`L = 4`wall time INCLUDES JIT & auto-replay`docs/high_dof_verlet_scaling.json`):**
+  - `miura_4x4` (`243` DOFs`214` constraints`30,601` pairs pruned `3.1×` → `10,012`): **`21.18s`** (`4.9×` faster than old `103.63s` all-pairs excl. JIT!)`acc = 0.944``max|c| = 5.17e-10``max|Jp| = 5.96e-11``min_d = 0.2769``hits = 0``replays = 1`.
+  - `miura_5x5` (`363` DOFs`326` constraints`73,201` pairs pruned `6.0×` → `12,092`): **`34.60s`**`acc = 0.959``max|c| = 4.92e-10``max|Jp| = 1.07e-10``min_d = 0.2840``hits = 0``replays = 1`.
+  - `miura_6x6` (`507` DOFs`462` constraints`149,461` pairs pruned `6.6×` → `22,636`): **`61.54s`** (`1.68×` faster than old `243`-DOF run!)`acc = 0.953``max|c| = 5.23e-11``max|Jp| = 1.04e-10``min_d = 0.2670``hits = 0``replays = 1`.
+- **3-Story Kresling Tower (`kresling_s3_n4``48` DOFs`36` constraints`2^3 = 8` disconnected branches`docs/kresling_s3_branches.json`):**
+  - **`PT-CHMC (DEO)`** (`K = 10``beta = 0.12..3.0``8` chains × `320` roundsburn-in `80`): **`8/8 (100.0%)`** branches discovered (`DDD: 672DDC: 30DCD: 322DCC: 132CDD: 346CDC: 24CCD: 298CCC: 96`)`66` round tripsflat swap ladder `[0.570.560.550.570.520.560.550.560.54]``max|c| = 1.00e-11``max|Jp| = 7.37e-12``min_d = 0.0646``hits = 0``wall = 87.54s`.
+  - `RATTLE-CHMC``RW-MCMC``Adam (16 starts)``L-BFGS-B (16 starts)`: all trapped at **`1/8 (12.5%)`** in initial state `DDD`.
+- **Manuscript audit fix:** Corrected the `U_hinge` expression in `docs/paper.md` and `docs/paper.tex` to match the exact wrapped quadratic hinge potential in `src/manifold_chmc/physics/bar_hinge.py` (`0.5 * k_h * wrap(phi - phi_0)^2`)and added `matplotlib>=3.8` to `pyproject.toml` `[project.optional-dependencies].full`.
+- **Verdict:** **32/32 tests passing507 DOFs & 8-branch snapping verified locallypresentation & complete folder guide complete.**

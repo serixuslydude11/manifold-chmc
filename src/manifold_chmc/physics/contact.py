@@ -312,6 +312,230 @@ def build_contact_pairs(
     return ContactPairs(vf_pairs=vf_pairs, ee_pairs=ee_pairs, ee_mollifier_eps=ee_eps)
 
 
+def _vertex_aabb_bounds(q: np.ndarray, n_verts: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Return per-vertex (v_min, v_max) of shape (N, 3) from a single state or batch of states."""
+    arr = np.asarray(q, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr.reshape((n_verts, 3))
+    if arr.ndim == 2:
+        if arr.shape == (n_verts, 3):
+            return arr, arr
+        arr = arr.reshape((-1, n_verts, 3))
+    else:
+        arr = arr.reshape((-1, n_verts, 3))
+    return np.min(arr, axis=0), np.max(arr, axis=0)
+
+
+def filter_broadphase_pairs(
+    q: np.ndarray | jnp.ndarray,
+    pairs: ContactPairs,
+    cutoff: float,
+    n_verts: int | None = None,
+) -> ContactPairs:
+    """Filter an existing ``ContactPairs`` to pairs with AABB separation ``<= cutoff``.
+
+    Accepts a single configuration ``(N, 3)`` / ``(3N,)`` or a batch ``(..., N, 3)`` /
+    ``(..., 3N)`` (computing the per-vertex bounding envelope across the batch).
+    """
+    if cutoff < 0.0:
+        raise ValueError(f"cutoff ({cutoff}) must be non-negative.")
+    arr = np.asarray(q, dtype=np.float64)
+    if n_verts is None:
+        if arr.ndim >= 2 and arr.shape[-1] == 3:
+            n_verts = int(arr.shape[-2])
+        elif arr.shape[-1] % 3 == 0:
+            n_verts = int(arr.shape[-1] // 3)
+        else:
+            raise ValueError(f"Cannot infer n_verts from q shape {arr.shape}.")
+    v_min, v_max = _vertex_aabb_bounds(arr, n_verts)
+    cut_sq = float(cutoff) * float(cutoff) + 1e-18
+
+    vf = np.asarray(pairs.vf_pairs, dtype=np.int32)
+    if vf.shape[0] > 0:
+        f_min = np.min(v_min[vf[:, 1:]], axis=1)
+        f_max = np.max(v_max[vf[:, 1:]], axis=1)
+        p_min = v_min[vf[:, 0]]
+        p_max = v_max[vf[:, 0]]
+        gap_vf = np.maximum(0.0, np.maximum(f_min - p_max, p_min - f_max))
+        vf_kept = vf[np.sum(gap_vf * gap_vf, axis=-1) <= cut_sq]
+    else:
+        vf_kept = vf
+
+    ee = np.asarray(pairs.ee_pairs, dtype=np.int32)
+    ee_eps = np.asarray(pairs.ee_mollifier_eps, dtype=np.float64)
+    if ee.shape[0] > 0:
+        a_min = np.minimum(v_min[ee[:, 0]], v_min[ee[:, 1]])
+        a_max = np.maximum(v_max[ee[:, 0]], v_max[ee[:, 1]])
+        b_min = np.minimum(v_min[ee[:, 2]], v_min[ee[:, 3]])
+        b_max = np.maximum(v_max[ee[:, 2]], v_max[ee[:, 3]])
+        gap_ee = np.maximum(0.0, np.maximum(a_min - b_max, b_min - a_max))
+        ee_mask = np.sum(gap_ee * gap_ee, axis=-1) <= cut_sq
+        ee_kept = ee[ee_mask]
+        ee_eps_kept = ee_eps[ee_mask]
+    else:
+        ee_kept, ee_eps_kept = ee, ee_eps
+
+    return ContactPairs(vf_pairs=vf_kept, ee_pairs=ee_kept, ee_mollifier_eps=ee_eps_kept)
+
+
+def build_broadphase_contact_pairs(
+    mesh: BarHingeMesh,
+    q: np.ndarray | jnp.ndarray | None = None,
+    cutoff: float = 0.6,
+    mollifier_factor: float = 1e-3,
+    cell_size: float | None = None,
+) -> ContactPairs:
+    """Build exact O(N) spatial-hash broad-phase VF and EE pairs with AABB gap ``<= cutoff``.
+
+    Guaranteed zero false negatives: every non-incident VF pair and disjoint EE pair whose
+    axis-aligned bounding-box separation at ``q`` (or across a batch of states ``q``) is at
+    most ``cutoff`` is included. When ``cutoff = thickness + skin``, any configuration whose
+    max per-vertex displacement from ``q`` satisfies ``2 * max_disp < skin`` yields
+    bit-for-bit identical IPC energy and gradients to all-pairs ``build_contact_pairs``.
+    """
+    if cutoff < 0.0:
+        raise ValueError(f"cutoff ({cutoff}) must be non-negative.")
+    n_verts = int(mesh.vertices.shape[0])
+    tris = np.asarray(mesh.triangles, dtype=np.int32)
+    bars = np.asarray(mesh.bars, dtype=np.int32)
+    bar_l0 = np.asarray(mesh.bar_rest_lengths, dtype=np.float64)
+
+    q_src = mesh.vertices if q is None else q
+    v_min, v_max = _vertex_aabb_bounds(np.asarray(q_src, dtype=np.float64), n_verts)
+
+    # Deduplicate undirected edges with exact rest lengths
+    edge_l0: dict[Tuple[int, int], float] = {}
+    for (u, v), length in zip(bars, bar_l0):
+        key = (int(min(u, v)), int(max(u, v)))
+        edge_l0[key] = float(length)
+    for t0, t1, t2 in tris:
+        for u, v in ((t0, t1), (t1, t2), (t2, t0)):
+            key = (int(min(u, v)), int(max(u, v)))
+            if key not in edge_l0:
+                edge_l0[key] = float(np.linalg.norm(mesh.vertices[key[1]] - mesh.vertices[key[0]]))
+
+    edges = sorted(edge_l0.keys())
+    lengths = np.array([edge_l0[e] for e in edges], dtype=np.float64)
+    n_edges = len(edges)
+    n_tris = int(tris.shape[0])
+
+    # Choose spatial hash cell size large enough to keep per-primitive cell occupancy small
+    if cell_size is None:
+        med_len = float(np.median(lengths)) if n_edges > 0 else 1.0
+        h = max(float(cutoff), med_len, 1e-3)
+    else:
+        h = max(float(cell_size), 1e-6)
+    inv_h = 1.0 / h
+    pad = 0.5 * float(cutoff) + 1e-12
+    cut_sq = float(cutoff) * float(cutoff) + 1e-18
+
+    # 1. VF broad-phase via 3D spatial hash of padded triangle AABBs
+    vf_cands: set[Tuple[int, int]] = set()
+    if n_tris > 0 and n_verts > 0:
+        tri_min = np.min(v_min[tris], axis=1)
+        tri_max = np.max(v_max[tris], axis=1)
+        t_lo = np.floor((tri_min - pad) * inv_h).astype(np.int64)
+        t_hi = np.floor((tri_max + pad) * inv_h).astype(np.int64)
+
+        tri_grid: dict[Tuple[int, int, int], list[int]] = {}
+        for f_idx in range(n_tris):
+            x0, y0, z0 = int(t_lo[f_idx, 0]), int(t_lo[f_idx, 1]), int(t_lo[f_idx, 2])
+            x1, y1, z1 = int(t_hi[f_idx, 0]), int(t_hi[f_idx, 1]), int(t_hi[f_idx, 2])
+            for ix in range(x0, x1 + 1):
+                for iy in range(y0, y1 + 1):
+                    for iz in range(z0, z1 + 1):
+                        tri_grid.setdefault((ix, iy, iz), []).append(f_idx)
+
+        p_lo = np.floor((v_min - pad) * inv_h).astype(np.int64)
+        p_hi = np.floor((v_max + pad) * inv_h).astype(np.int64)
+        for v_idx in range(n_verts):
+            x0, y0, z0 = int(p_lo[v_idx, 0]), int(p_lo[v_idx, 1]), int(p_lo[v_idx, 2])
+            x1, y1, z1 = int(p_hi[v_idx, 0]), int(p_hi[v_idx, 1]), int(p_hi[v_idx, 2])
+            for ix in range(x0, x1 + 1):
+                for iy in range(y0, y1 + 1):
+                    for iz in range(z0, z1 + 1):
+                        bucket = tri_grid.get((ix, iy, iz))
+                        if bucket is None:
+                            continue
+                        for f_idx in bucket:
+                            t0, t1, t2 = int(tris[f_idx, 0]), int(tris[f_idx, 1]), int(tris[f_idx, 2])
+                            if v_idx != t0 and v_idx != t1 and v_idx != t2:
+                                vf_cands.add((v_idx, f_idx))
+
+        if vf_cands:
+            vf_idx = np.array(sorted(vf_cands), dtype=np.int32)
+            v_col = vf_idx[:, 0]
+            f_col = vf_idx[:, 1]
+            gap_vf = np.maximum(0.0, np.maximum(tri_min[f_col] - v_max[v_col], v_min[v_col] - tri_max[f_col]))
+            keep = np.sum(gap_vf * gap_vf, axis=-1) <= cut_sq
+            v_keep = v_col[keep]
+            t_keep = tris[f_col[keep]]
+            vf_pairs = np.column_stack([v_keep, t_keep]).astype(np.int32)
+        else:
+            vf_pairs = np.zeros((0, 4), dtype=np.int32)
+    else:
+        vf_pairs = np.zeros((0, 4), dtype=np.int32)
+
+    # 2. EE broad-phase via 3D spatial hash of padded edge AABBs
+    ee_cands: set[Tuple[int, int]] = set()
+    if n_edges > 1:
+        edges_arr = np.array(edges, dtype=np.int32)
+        e_min = np.minimum(v_min[edges_arr[:, 0]], v_min[edges_arr[:, 1]])
+        e_max = np.maximum(v_max[edges_arr[:, 0]], v_max[edges_arr[:, 1]])
+        e_lo = np.floor((e_min - pad) * inv_h).astype(np.int64)
+        e_hi = np.floor((e_max + pad) * inv_h).astype(np.int64)
+
+        edge_grid: dict[Tuple[int, int, int], list[int]] = {}
+        for i in range(n_edges):
+            x0, y0, z0 = int(e_lo[i, 0]), int(e_lo[i, 1]), int(e_lo[i, 2])
+            x1, y1, z1 = int(e_hi[i, 0]), int(e_hi[i, 1]), int(e_hi[i, 2])
+            a0, a1 = int(edges_arr[i, 0]), int(edges_arr[i, 1])
+            for ix in range(x0, x1 + 1):
+                for iy in range(y0, y1 + 1):
+                    for iz in range(z0, z1 + 1):
+                        bucket = edge_grid.setdefault((ix, iy, iz), [])
+                        for j in bucket:
+                            b0, b1 = int(edges_arr[j, 0]), int(edges_arr[j, 1])
+                            if a0 != b0 and a0 != b1 and a1 != b0 and a1 != b1:
+                                ee_cands.add((j, i))
+                        bucket.append(i)
+
+        if ee_cands:
+            ee_idx = np.array(sorted(ee_cands), dtype=np.int32)
+            i_col, j_col = ee_idx[:, 0], ee_idx[:, 1]
+            gap_ee = np.maximum(0.0, np.maximum(e_min[i_col] - e_max[j_col], e_min[j_col] - e_max[i_col]))
+            keep = np.sum(gap_ee * gap_ee, axis=-1) <= cut_sq
+            ik, jk = i_col[keep], j_col[keep]
+            ee_pairs = np.concatenate([edges_arr[ik], edges_arr[jk]], axis=-1).astype(np.int32)
+            ee_eps = (mollifier_factor * (lengths[ik] ** 2) * (lengths[jk] ** 2)).astype(np.float64)
+        else:
+            ee_pairs = np.zeros((0, 4), dtype=np.int32)
+            ee_eps = np.zeros((0,), dtype=np.float64)
+    else:
+        ee_pairs = np.zeros((0, 4), dtype=np.int32)
+        ee_eps = np.zeros((0,), dtype=np.float64)
+
+    return ContactPairs(vf_pairs=vf_pairs, ee_pairs=ee_pairs, ee_mollifier_eps=ee_eps)
+
+
+def verlet_skin_max_displacement(
+    q_states: np.ndarray | jnp.ndarray,
+    q_ref: np.ndarray | jnp.ndarray,
+) -> float:
+    """Return max Euclidean per-vertex displacement ``max_{s, i} ||q_{s,i} - q_ref_i||_2``.
+
+    By the triangle inequality, if a broad-phase pair list was constructed with
+    ``cutoff = thickness + skin`` around ``q_ref`` (or a bounding envelope containing
+    ``q_ref``), then ``2 * max_disp < skin`` guarantees every excluded VF/EE pair has
+    exact separation ``> thickness`` (identically zero IPC energy and gradient).
+    """
+    ref = np.asarray(q_ref, dtype=np.float64).reshape((-1, 3))
+    n_verts = ref.shape[0]
+    pts = np.asarray(q_states, dtype=np.float64).reshape((-1, n_verts, 3))
+    diff = pts - ref[None, :, :]
+    return float(np.max(np.sqrt(np.sum(diff * diff, axis=-1))))
+
+
 def pairwise_contact_energy(
     q: jnp.ndarray,
     non_adjacent_pairs: jnp.ndarray,

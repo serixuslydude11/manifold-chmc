@@ -21,6 +21,21 @@ class CHMCStats:
 
 
 @dataclass(frozen=True)
+class VerletCHMCStats:
+    """Outputs from exact Verlet-skin broad-phase RATTLE-CHMC chains."""
+
+    samples: jnp.ndarray
+    accept_rate: jnp.ndarray
+    max_constraint_residual: jnp.ndarray
+    max_tangent_residual: jnp.ndarray
+    n_chunks: int
+    n_replays: int
+    mean_active_vf: float
+    mean_active_ee: float
+    skin: float
+
+
+@dataclass(frozen=True)
 class ParallelTemperingStats:
     """Outputs and mixing diagnostics from multi-temperature parallel-tempering CHMC.
 
@@ -66,11 +81,22 @@ def make_beta_ladder(
     return jnp.geomspace(beta_min, beta_max, n_replicas, dtype=dtype)
 
 
+def _cho_factor_gram(J: jnp.ndarray, reg: float = 1e-12) -> jnp.ndarray:
+    """Compute lower-triangular Cholesky factor L of regularized Gram matrix J J^T + reg I."""
+    gram = J @ J.T + reg * jnp.eye(J.shape[0], dtype=J.dtype)
+    L, _ = jax.scipy.linalg.cho_factor(gram, lower=True)
+    return L
+
+
+def _project_with_cho(p: jnp.ndarray, J: jnp.ndarray, L: jnp.ndarray) -> jnp.ndarray:
+    """Orthogonally project momentum p onto ker(J) using precomputed Cholesky factor L."""
+    return p - J.T @ jax.scipy.linalg.cho_solve((L, True), J @ p)
+
+
 def _project_with_jacobian(p: jnp.ndarray, J: jnp.ndarray, reg: float = 1e-12) -> jnp.ndarray:
     """Orthogonally project momentum p onto ker(J) using SPD Cholesky factorization."""
-    gram = J @ J.T + reg * jnp.eye(J.shape[0], dtype=p.dtype)
-    cho = jax.scipy.linalg.cho_factor(gram, lower=True)
-    return p - J.T @ jax.scipy.linalg.cho_solve(cho, J @ p)
+    L = _cho_factor_gram(J, reg=reg)
+    return _project_with_cho(p, J, L)
 
 
 def project_momentum(
@@ -89,6 +115,7 @@ def _rattle_step_fsal(
     p: jnp.ndarray,
     F0: jnp.ndarray,
     J0: jnp.ndarray,
+    L0: jnp.ndarray,
     beta: float | jnp.ndarray,
     vg_fn: Callable[[jnp.ndarray], Tuple[jnp.ndarray, jnp.ndarray]],
     jac_c: Callable[[jnp.ndarray], jnp.ndarray],
@@ -97,8 +124,8 @@ def _rattle_step_fsal(
     newton_iters: int,
     tol: float | jnp.ndarray,
     reg: float,
-) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Internal First-Same-As-Last (FSAL) RATTLE step reusing (F0, J0) and returning (u1, g1, J1, c_res)."""
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Internal FSAL RATTLE step with O(M^2) Cholesky chord-Newton SHAKE and full-Newton fallback."""
     m = J0.shape[0]
     eye_m = jnp.eye(m, dtype=q.dtype)
 
@@ -110,11 +137,30 @@ def _rattle_step_fsal(
     c_res0 = jnp.max(jnp.abs(c_val0))
     stop_tol = jnp.maximum(tol * 1e-2, 1e-14)
 
-    def cond_fn(state):
+    # Phase 1: Fast O(M^2) chord-Newton SHAKE reusing FSAL Cholesky factor L0 of J0 @ J0.T
+    def cond_chord(state):
         it, _lam, _q_cur, _c_val, c_res = state
         return (it < newton_iters) & (c_res >= stop_tol) & jnp.isfinite(c_res)
 
-    def body_fn(state):
+    def body_chord(state):
+        it, lam, _q_cur, c_val, _c_res = state
+        dlam = jax.scipy.linalg.cho_solve((L0, True), c_val / step_size)
+        lam_new = lam + dlam
+        q_new = q_trial0 - step_size * (J0.T @ lam_new)
+        c_val_new = constraint_fn(q_new)
+        c_res_new = jnp.max(jnp.abs(c_val_new))
+        return (it + 1, lam_new, q_new, c_val_new, c_res_new)
+
+    _, lam_c, q_c, c_val_c, c_res_c = jax.lax.while_loop(
+        cond_chord, body_chord, (jnp.array(0, dtype=jnp.int32), lam0, q_trial0, c_val0, c_res0)
+    )
+
+    # Phase 2: Rare exact full-Newton polish only if chord-Newton did not reach stop_tol
+    def cond_full(state):
+        it, _lam, _q_cur, _c_val, c_res = state
+        return (it < 4) & (c_res >= stop_tol) & jnp.isfinite(c_res)
+
+    def body_full(state):
         it, lam, q_cur, c_val, _c_res = state
         J_cur = jac_c(q_cur)
         A = J_cur @ J0.T + reg * eye_m
@@ -126,7 +172,7 @@ def _rattle_step_fsal(
         return (it + 1, lam_new, q_new, c_val_new, c_res_new)
 
     _, lam_final, q_next, _, c_res = jax.lax.while_loop(
-        cond_fn, body_fn, (jnp.array(0, dtype=jnp.int32), lam0, q_trial0, c_val0, c_res0)
+        cond_full, body_full, (jnp.array(0, dtype=jnp.int32), lam_c, q_c, c_val_c, c_res_c)
     )
     converged = (c_res < tol) & jnp.all(jnp.isfinite(q_next))
 
@@ -136,8 +182,9 @@ def _rattle_step_fsal(
     F1 = -beta * g_next
     p_free = p_half + 0.5 * step_size * F1
     J1 = jac_c(q_next)
-    p_next = _project_with_jacobian(p_free, J1, reg=reg)
-    return q_next, p_next, u_next, g_next, J1, c_res, converged
+    L1 = _cho_factor_gram(J1, reg=reg)
+    p_next = _project_with_cho(p_free, J1, L1)
+    return q_next, p_next, u_next, g_next, J1, L1, c_res, converged
 
 
 def _rattle_trajectory_fsal(
@@ -146,6 +193,7 @@ def _rattle_trajectory_fsal(
     u0: jnp.ndarray,
     g0: jnp.ndarray,
     J0: jnp.ndarray,
+    L0: jnp.ndarray,
     c_res0: jnp.ndarray,
     beta: float | jnp.ndarray,
     vg_fn: Callable[[jnp.ndarray], Tuple[jnp.ndarray, jnp.ndarray]],
@@ -157,16 +205,16 @@ def _rattle_trajectory_fsal(
     tol: float | jnp.ndarray,
     reg: float,
 ):
-    """Integrate n_steps of RATTLE on T*M with FSAL reuse of potential gradient and Jacobian."""
+    """Integrate n_steps of RATTLE on T*M with FSAL reuse of (u, grad U, J, Cholesky L)."""
 
     def body(_, carry):
-        q, p, _u, g, J, _cr, ok = carry
-        q_n, p_n, u_n, g_n, J_n, cr_n, step_ok = _rattle_step_fsal(
-            q, p, -beta * g, J, beta, vg_fn, jac_c, constraint_fn, step_size, newton_iters, tol, reg
+        q, p, _u, g, J, L, _cr, ok = carry
+        q_n, p_n, u_n, g_n, J_n, L_n, cr_n, step_ok = _rattle_step_fsal(
+            q, p, -beta * g, J, L, beta, vg_fn, jac_c, constraint_fn, step_size, newton_iters, tol, reg
         )
-        return (q_n, p_n, u_n, g_n, J_n, cr_n, ok & step_ok)
+        return (q_n, p_n, u_n, g_n, J_n, L_n, cr_n, ok & step_ok)
 
-    return jax.lax.fori_loop(0, n_steps, body, (q0, p0, u0, g0, J0, c_res0, jnp.array(True)))
+    return jax.lax.fori_loop(0, n_steps, body, (q0, p0, u0, g0, J0, L0, c_res0, jnp.array(True)))
 
 
 def rattle_step(
@@ -188,8 +236,9 @@ def rattle_step(
     jac_c = jax.jacrev(constraint_fn)
     _, g0 = vg_fn(q)
     J0 = jac_c(q)
-    q_next, p_next, _, _, _, _, converged = _rattle_step_fsal(
-        q, p, -g0, J0, 1.0, vg_fn, jac_c, constraint_fn, step_size, newton_iters, tol, reg
+    L0 = _cho_factor_gram(J0, reg=reg)
+    q_next, p_next, _, _, _, _, _, converged = _rattle_step_fsal(
+        q, p, -g0, J0, L0, 1.0, vg_fn, jac_c, constraint_fn, step_size, newton_iters, tol, reg
     )
     return q_next, p_next, converged
 
@@ -210,9 +259,10 @@ def rattle_trajectory(
     jac_c = jax.jacrev(constraint_fn)
     u0, g0 = vg_fn(q0)
     J0 = jac_c(q0)
+    L0 = _cho_factor_gram(J0, reg=reg)
     c_res0 = jnp.max(jnp.abs(constraint_fn(q0)))
-    q_f, p_f, _, _, _, _, ok = _rattle_trajectory_fsal(
-        q0, p0, u0, g0, J0, c_res0, 1.0, vg_fn, jac_c, constraint_fn, step_size, n_steps, newton_iters, tol, reg
+    q_f, p_f, _, _, _, _, _, ok = _rattle_trajectory_fsal(
+        q0, p0, u0, g0, J0, L0, c_res0, 1.0, vg_fn, jac_c, constraint_fn, step_size, n_steps, newton_iters, tol, reg
     )
     return q_f, p_f, ok
 
@@ -222,6 +272,7 @@ def _chmc_step_cached(
     u_cur: jnp.ndarray,
     g_cur: jnp.ndarray,
     J_cur: jnp.ndarray,
+    L_cur: jnp.ndarray,
     c_res_cur: jnp.ndarray,
     beta: float | jnp.ndarray,
     step_size: float | jnp.ndarray,
@@ -235,18 +286,18 @@ def _chmc_step_cached(
     rev_tol: float,
     reg: float,
 ):
-    """Execute one reversible RATTLE-CHMC MH step reusing cached (u, grad U, J, c_res)."""
+    """Execute one reversible RATTLE-CHMC MH step reusing cached (u, grad U, J, L, c_res)."""
     k_mom, k_acc = jax.random.split(step_key)
     p_raw = jax.random.normal(k_mom, shape=q_cur.shape, dtype=q_cur.dtype)
-    p_cur = _project_with_jacobian(p_raw, J_cur, reg=reg)
+    p_cur = _project_with_cho(p_raw, J_cur, L_cur)
 
     H0 = beta * u_cur + 0.5 * jnp.sum(p_cur * p_cur)
-    q_prop, p_prop, u_prop, g_prop, J_prop, c_res_prop, ok_fwd = _rattle_trajectory_fsal(
-        q_cur, p_cur, u_cur, g_cur, J_cur, c_res_cur,
+    q_prop, p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop, ok_fwd = _rattle_trajectory_fsal(
+        q_cur, p_cur, u_cur, g_cur, J_cur, L_cur, c_res_cur,
         beta, vg_fn, jac_c, constraint_fn, step_size, n_leapfrog, newton_iters, tol, reg,
     )
-    q_back, p_back, _, _, _, _, ok_rev = _rattle_trajectory_fsal(
-        q_prop, -p_prop, u_prop, g_prop, J_prop, c_res_prop,
+    q_back, p_back, _, _, _, _, _, ok_rev = _rattle_trajectory_fsal(
+        q_prop, -p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop,
         beta, vg_fn, jac_c, constraint_fn, step_size, n_leapfrog, newton_iters, tol, reg,
     )
     rev_ok = (
@@ -265,10 +316,11 @@ def _chmc_step_cached(
     u_next = jnp.where(accept, u_prop, u_cur)
     g_next = jnp.where(accept, g_prop, g_cur)
     J_next = jnp.where(accept, J_prop, J_cur)
+    L_next = jnp.where(accept, L_prop, L_cur)
     c_res = jnp.where(accept, c_res_prop, c_res_cur)
     p_check = jnp.where(accept, p_prop, p_cur)
     t_res = jnp.max(jnp.abs(J_next @ p_check))
-    return q_next, u_next, g_next, J_next, accept.astype(q_cur.dtype), c_res, t_res
+    return q_next, u_next, g_next, J_next, L_next, accept.astype(q_cur.dtype), c_res, t_res
 
 
 def chmc_step(
@@ -298,9 +350,10 @@ def chmc_step(
     jac_c = jax.jacrev(constraint_fn)
     _, g_cur = vg_fn(q_cur)
     J_cur = jac_c(q_cur)
+    L_cur = _cho_factor_gram(J_cur, reg=reg)
     c_res_cur = jnp.max(jnp.abs(constraint_fn(q_cur)))
-    q_next, u_next, _, _, acc, c_res, t_res = _chmc_step_cached(
-        q_cur, u_cur, g_cur, J_cur, c_res_cur, beta, step_size, step_key,
+    q_next, u_next, _, _, _, acc, c_res, t_res = _chmc_step_cached(
+        q_cur, u_cur, g_cur, J_cur, L_cur, c_res_cur, beta, step_size, step_key,
         vg_fn, jac_c, constraint_fn, n_leapfrog, newton_iters, tol, rev_tol, reg,
     )
     return q_next, u_next, acc, c_res, t_res
@@ -340,18 +393,19 @@ def run_chmc_chains(
     def single_chain(chain_key: jax.Array, q0: jnp.ndarray):
         u0, g0 = vg_fn(q0)
         J0 = jac_c(q0)
+        L0 = _cho_factor_gram(J0, reg=reg)
         c0 = jnp.max(jnp.abs(constraint_fn(q0)))
 
         def mh_step(carry, step_key):
-            q_cur, u_cur, g_cur, J_cur, c_cur = carry
-            q_next, u_next, g_next, J_next, acc, c_res, t_res = _chmc_step_cached(
-                q_cur, u_cur, g_cur, J_cur, c_cur, beta_val, dt_val, step_key,
+            q_cur, u_cur, g_cur, J_cur, L_cur, c_cur = carry
+            q_next, u_next, g_next, J_next, L_next, acc, c_res, t_res = _chmc_step_cached(
+                q_cur, u_cur, g_cur, J_cur, L_cur, c_cur, beta_val, dt_val, step_key,
                 vg_fn, jac_c, constraint_fn, n_leapfrog, newton_iters, tol, rev_tol, reg,
             )
-            return (q_next, u_next, g_next, J_next, c_res), (q_next, acc, c_res, t_res)
+            return (q_next, u_next, g_next, J_next, L_next, c_res), (q_next, acc, c_res, t_res)
 
         step_keys = jax.random.split(chain_key, n_samples)
-        _, (qs, accs, c_ress, t_ress) = jax.lax.scan(mh_step, (q0, u0, g0, J0, c0), step_keys)
+        _, (qs, accs, c_ress, t_ress) = jax.lax.scan(mh_step, (q0, u0, g0, J0, L0, c0), step_keys)
         return qs, accs, c_ress, t_ress
 
     chain_keys = jax.random.split(key, n_chains)
@@ -362,6 +416,264 @@ def run_chmc_chains(
         accept_rate=jnp.mean(accs),
         max_constraint_residual=jnp.max(c_ress),
         max_tangent_residual=jnp.max(t_ress),
+    )
+
+
+def run_verlet_chmc_chains(
+    q_init: jnp.ndarray,
+    mesh,
+    elastic_potential_fn: Callable[[jnp.ndarray], jnp.ndarray],
+    constraint_fn: Callable[[jnp.ndarray], jnp.ndarray],
+    key: jax.Array,
+    thickness: float = 0.08,
+    kappa: float = 250.0,
+    skin: float = 0.50,
+    chunk_size: int = 30,
+    n_samples: int = 120,
+    n_chains: int = 8,
+    step_size: float = 0.03,
+    n_leapfrog: int = 4,
+    beta: float = 1.0,
+    newton_iters: int = 10,
+    tol: float = 1e-9,
+    rev_tol: float = 1e-5,
+    reg: float = 1e-12,
+    mollifier_factor: float = 1e-3,
+) -> VerletCHMCStats:
+    """Exact Verlet-skin broad-phase RATTLE-CHMC for high-DOF origami meshes (200-1000+ DOFs).
+
+    Rebuilds an O(N) 3D spatial-hash broad-phase VF/EE contact list with cutoff
+    ``thickness + skin`` around the multi-chain bounding envelope at the start of each
+    chunk, padding to static bucket capacities with far-away sentinel vertices so JAX
+    compiles once. Inside every single intermediate leapfrog and reversed-trajectory step,
+    tracks the exact maximum per-vertex excursion outside the reference envelope; if
+    ``2 * max_excursion >= skin``, automatically doubles ``skin`` and replays that chunk
+    with the identical PRNG key, guaranteeing bit-for-bit exactness vs. all-pairs IPC
+    with zero detailed-balance bias.
+    """
+    from manifold_chmc.physics.contact import (
+        ContactPairs,
+        build_broadphase_contact_pairs,
+        ipc_contact_energy,
+    )
+
+    if skin <= 0.0:
+        raise ValueError(f"skin ({skin}) must be positive.")
+    if chunk_size < 1 or n_samples < 1:
+        raise ValueError("chunk_size and n_samples must be >= 1.")
+
+    n_verts = int(mesh.vertices.shape[0])
+    dtype = q_init.dtype
+    beta_val = jnp.asarray(beta, dtype=dtype)
+    dt_val = jnp.asarray(step_size, dtype=dtype)
+
+    if q_init.ndim == 1:
+        q_cur_batch = jnp.broadcast_to(q_init[None, :], (n_chains, q_init.shape[0]))
+    elif q_init.ndim == 2 and q_init.shape[0] == n_chains:
+        q_cur_batch = q_init
+    else:
+        raise ValueError(f"q_init must have shape (D,) or ({n_chains}, D), got {q_init.shape}.")
+
+    # Five far-away sentinel vertices for static-shape zero-energy dummy contact padding
+    sentinel = jnp.array(
+        [
+            [1e6, 0.0, 0.0],
+            [1e6 + 1.0, 0.0, 0.0],
+            [2e6, 0.0, 0.0],
+            [2e6 + 1.0, 0.0, 0.0],
+            [2e6, 1.0, 0.0],
+        ],
+        dtype=dtype,
+    )
+    dummy_vf = np.array([n_verts, n_verts + 2, n_verts + 3, n_verts + 4], dtype=np.int32)
+    dummy_ee = np.array([n_verts, n_verts + 1, n_verts + 2, n_verts + 3], dtype=np.int32)
+
+    def _pad_pairs(bp: ContactPairs, cap_vf: int, cap_ee: int):
+        vf_np = np.asarray(bp.vf_pairs, dtype=np.int32)
+        ee_np = np.asarray(bp.ee_pairs, dtype=np.int32)
+        eps_np = np.asarray(bp.ee_mollifier_eps, dtype=np.float64)
+        n_vf, n_ee = len(vf_np), len(ee_np)
+        vf_pad = np.broadcast_to(dummy_vf, (cap_vf, 4)).copy()
+        if n_vf > 0:
+            vf_pad[:n_vf] = vf_np
+        ee_pad = np.broadcast_to(dummy_ee, (cap_ee, 4)).copy()
+        eps_pad = np.ones((cap_ee,), dtype=np.float64) * 1e-3
+        if n_ee > 0:
+            ee_pad[:n_ee] = ee_np
+            eps_pad[:n_ee] = eps_np
+        return (
+            jnp.asarray(vf_pad, dtype=jnp.int32),
+            jnp.asarray(ee_pad, dtype=jnp.int32),
+            jnp.asarray(eps_pad, dtype=dtype),
+        )
+
+    jac_c = jax.jacrev(constraint_fn)
+    compiled_cache: dict[Tuple[int, int, int], Callable] = {}
+
+    def _get_chunk_runner(n_steps_chunk: int, cap_vf: int, cap_ee: int):
+        cache_key = (n_steps_chunk, cap_vf, cap_ee)
+        if cache_key in compiled_cache:
+            return compiled_cache[cache_key]
+
+        def _run_chunk(chain_keys, q0_b, vf_p, ee_p, eps_p, v_min, v_max):
+            pairs_j = ContactPairs(vf_pairs=vf_p, ee_pairs=ee_p, ee_mollifier_eps=eps_p)
+
+            def pot_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
+                q3_ext = jnp.concatenate([q_flat.reshape((n_verts, 3)), sentinel], axis=0)
+                return elastic_potential_fn(q_flat) + ipc_contact_energy(
+                    q3_ext, pairs_j, thickness=thickness, kappa=kappa
+                )
+
+            vg_fn = jax.value_and_grad(pot_fn)
+
+            def _box_excursion(q_flat: jnp.ndarray) -> jnp.ndarray:
+                q3 = q_flat.reshape((n_verts, 3))
+                gap = jnp.maximum(0.0, jnp.maximum(v_min - q3, q3 - v_max))
+                return jnp.max(jnp.sqrt(jnp.sum(gap * gap, axis=-1)))
+
+            def _traj_with_disp(q0, p0, u0, g0, J0, L0, c0):
+                def body(_, carry):
+                    q, p, _u, g, J, L, _cr, ok, md = carry
+                    q_n, p_n, u_n, g_n, J_n, L_n, cr_n, step_ok = _rattle_step_fsal(
+                        q, p, -beta_val * g, J, L, beta_val, vg_fn, jac_c, constraint_fn,
+                        dt_val, newton_iters, tol, reg,
+                    )
+                    md_n = jnp.maximum(md, _box_excursion(q_n))
+                    return (q_n, p_n, u_n, g_n, J_n, L_n, cr_n, ok & step_ok, md_n)
+
+                return jax.lax.fori_loop(
+                    0, n_leapfrog, body,
+                    (q0, p0, u0, g0, J0, L0, c0, jnp.array(True), _box_excursion(q0)),
+                )
+
+            def single_chain(c_key, q0):
+                u0, g0 = vg_fn(q0)
+                J0 = jac_c(q0)
+                L0 = _cho_factor_gram(J0, reg=reg)
+                c0 = jnp.max(jnp.abs(constraint_fn(q0)))
+
+                def mh_step(carry, step_key):
+                    q_cur, u_cur, g_cur, J_cur, L_cur, c_cur = carry
+                    k_mom, k_acc = jax.random.split(step_key)
+                    p_raw = jax.random.normal(k_mom, shape=q_cur.shape, dtype=dtype)
+                    p_cur = _project_with_cho(p_raw, J_cur, L_cur)
+                    H0 = beta_val * u_cur + 0.5 * jnp.sum(p_cur * p_cur)
+
+                    q_prop, p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop, ok_fwd, md_f = _traj_with_disp(
+                        q_cur, p_cur, u_cur, g_cur, J_cur, L_cur, c_cur
+                    )
+                    q_back, p_back, _, _, _, _, _, ok_rev, md_r = _traj_with_disp(
+                        q_prop, -p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop
+                    )
+                    rev_ok = (
+                        ok_fwd
+                        & ok_rev
+                        & (jnp.max(jnp.abs(q_back - q_cur)) < rev_tol)
+                        & (jnp.max(jnp.abs(p_back + p_cur)) < rev_tol)
+                    )
+                    H1 = beta_val * u_prop + 0.5 * jnp.sum(p_prop * p_prop)
+                    dH = H1 - H0
+                    log_u = jnp.log(jax.random.uniform(k_acc, dtype=dtype))
+                    accept = rev_ok & jnp.isfinite(dH) & jnp.isfinite(u_prop) & (log_u < -dH)
+
+                    q_next = jnp.where(accept, q_prop, q_cur)
+                    u_next = jnp.where(accept, u_prop, u_cur)
+                    g_next = jnp.where(accept, g_prop, g_cur)
+                    J_next = jnp.where(accept, J_prop, J_cur)
+                    L_next = jnp.where(accept, L_prop, L_cur)
+                    c_res = jnp.where(accept, c_res_prop, c_cur)
+                    p_check = jnp.where(accept, p_prop, p_cur)
+                    t_res = jnp.max(jnp.abs(J_next @ p_check))
+                    md_step = jnp.maximum(md_f, md_r)
+                    return (q_next, u_next, g_next, J_next, L_next, c_res), (q_next, acc := accept.astype(dtype), c_res, t_res, md_step)
+
+                s_keys = jax.random.split(c_key, n_steps_chunk)
+                _, (qs, accs, c_ress, t_ress, mds) = jax.lax.scan(mh_step, (q0, u0, g0, J0, L0, c0), s_keys)
+                return qs, accs, c_ress, t_ress, jnp.max(mds)
+
+            return jax.vmap(single_chain)(chain_keys, q0_b)
+
+        fn = jax.jit(_run_chunk)
+        compiled_cache[cache_key] = fn
+        return fn
+
+    def _bucket_cap(n: int) -> int:
+        if n <= 64:
+            return 64
+        # Round up with ~25% headroom to powers/multiples of 256 so rebuilds reuse compiled kernels
+        padded = int(np.ceil(1.25 * n))
+        return int(np.ceil(padded / 256.0) * 256)
+
+    samples_chunks = []
+    accs_chunks = []
+    max_c_all = 0.0
+    max_t_all = 0.0
+    n_replays = 0
+    active_vf_counts = []
+    active_ee_counts = []
+
+    cur_skin = float(skin)
+    cur_cap_vf = 0
+    cur_cap_ee = 0
+    rem = int(n_samples)
+    chunk_idx = 0
+    cur_key = key
+
+    while rem > 0:
+        n_step = min(chunk_size, rem)
+        cur_key, chunk_key = jax.random.split(cur_key)
+        c_keys = jax.random.split(chunk_key, n_chains)
+
+        q_start_np = np.asarray(q_cur_batch, dtype=np.float64).reshape((n_chains, n_verts, 3))
+        v_min_np = np.min(q_start_np, axis=0)
+        v_max_np = np.max(q_start_np, axis=0)
+        v_min_j = jnp.asarray(v_min_np, dtype=dtype)
+        v_max_j = jnp.asarray(v_max_np, dtype=dtype)
+
+        while True:
+            bp = build_broadphase_contact_pairs(
+                mesh, q=q_start_np, cutoff=float(thickness) + cur_skin, mollifier_factor=mollifier_factor
+            )
+            n_vf_cur, n_ee_cur = len(bp.vf_pairs), len(bp.ee_pairs)
+            if n_vf_cur > cur_cap_vf:
+                cur_cap_vf = _bucket_cap(n_vf_cur)
+            if n_ee_cur > cur_cap_ee:
+                cur_cap_ee = _bucket_cap(n_ee_cur)
+            vf_p, ee_p, eps_p = _pad_pairs(bp, cur_cap_vf, cur_cap_ee)
+
+            runner = _get_chunk_runner(n_step, cur_cap_vf, cur_cap_ee)
+            qs_c, accs_c, c_ress_c, t_ress_c, mds_c = runner(
+                c_keys, q_cur_batch, vf_p, ee_p, eps_p, v_min_j, v_max_j
+            )
+            max_excursion = float(jnp.max(mds_c))
+            if 2.0 * max_excursion < cur_skin:
+                active_vf_counts.append(n_vf_cur)
+                active_ee_counts.append(n_ee_cur)
+                samples_chunks.append(qs_c)
+                accs_chunks.append(accs_c)
+                max_c_all = max(max_c_all, float(jnp.max(c_ress_c)))
+                max_t_all = max(max_t_all, float(jnp.max(t_ress_c)))
+                q_cur_batch = qs_c[:, -1, :]
+                break
+            # Exact safety trigger: widen skin and replay the exact same chunk with identical keys
+            n_replays += 1
+            cur_skin = max(2.0 * cur_skin, 2.5 * max_excursion)
+
+        rem -= n_step
+        chunk_idx += 1
+
+    all_qs = jnp.concatenate(samples_chunks, axis=1)
+    all_accs = jnp.concatenate(accs_chunks, axis=1)
+    return VerletCHMCStats(
+        samples=all_qs,
+        accept_rate=jnp.mean(all_accs),
+        max_constraint_residual=jnp.array(max_c_all, dtype=dtype),
+        max_tangent_residual=jnp.array(max_t_all, dtype=dtype),
+        n_chunks=chunk_idx,
+        n_replays=n_replays,
+        mean_active_vf=float(np.mean(active_vf_counts)),
+        mean_active_ee=float(np.mean(active_ee_counts)),
+        skin=cur_skin,
     )
 
 
@@ -559,38 +871,40 @@ def run_parallel_tempering_chmc(
     jac_c = jax.jacrev(constraint_fn)
     vmap_vg = jax.vmap(vg_fn)
     vmap_jac = jax.vmap(jac_c)
+    vmap_cho = jax.vmap(lambda J: _cho_factor_gram(J, reg=reg))
     vmap_cres = jax.vmap(lambda q: jnp.max(jnp.abs(constraint_fn(q))))
 
-    def _one_replica_step(q_cur, u_cur, g_cur, J_cur, c_cur, beta, dt, r_key):
+    def _one_replica_step(q_cur, u_cur, g_cur, J_cur, L_cur, c_cur, beta, dt, r_key):
         return _chmc_step_cached(
-            q_cur, u_cur, g_cur, J_cur, c_cur, beta, dt, r_key,
+            q_cur, u_cur, g_cur, J_cur, L_cur, c_cur, beta, dt, r_key,
             vg_fn, jac_c, constraint_fn, n_leapfrog, newton_iters, tol, rev_tol, reg,
         )
 
-    vmap_chmc = jax.vmap(_one_replica_step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0))
+    vmap_chmc = jax.vmap(_one_replica_step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0))
 
     def single_ensemble(ens_key: jax.Array, q0: jnp.ndarray):
         u0, g0 = vmap_vg(q0)
         J0 = vmap_jac(q0)
+        L0 = vmap_cho(J0)
         c0 = vmap_cres(q0)
         labels0 = jnp.arange(n_replicas, dtype=jnp.int32)
 
         def round_body(carry, inputs):
-            qs, us, gs, Js, cs, labels = carry
+            qs, us, gs, Js, Ls, cs, labels = carry
             round_idx, round_key = inputs
             k_chmc, k_swap, k_par = jax.random.split(round_key, 3)
 
             def inner_step(inner_carry, inner_key):
-                q_in, u_in, g_in, J_in, c_in = inner_carry
+                q_in, u_in, g_in, J_in, L_in, c_in = inner_carry
                 r_keys = jax.random.split(inner_key, n_replicas)
-                q_out, u_out, g_out, J_out, acc, c_res, t_res = vmap_chmc(
-                    q_in, u_in, g_in, J_in, c_in, betas_arr, dt_arr, r_keys
+                q_out, u_out, g_out, J_out, L_out, acc, c_res, t_res = vmap_chmc(
+                    q_in, u_in, g_in, J_in, L_in, c_in, betas_arr, dt_arr, r_keys
                 )
-                return (q_out, u_out, g_out, J_out, c_res), (acc, c_res, t_res)
+                return (q_out, u_out, g_out, J_out, L_out, c_res), (acc, c_res, t_res)
 
             inner_keys = jax.random.split(k_chmc, chmc_steps_per_swap)
-            (qs, us, gs, Js, cs), (accs, c_ress, t_ress) = jax.lax.scan(
-                inner_step, (qs, us, gs, Js, cs), inner_keys
+            (qs, us, gs, Js, Ls, cs), (accs, c_ress, t_ress) = jax.lax.scan(
+                inner_step, (qs, us, gs, Js, Ls, cs), inner_keys
             )
             acc_mean = jnp.mean(accs, axis=0)
             c_max = jnp.max(c_ress)
@@ -604,7 +918,7 @@ def run_parallel_tempering_chmc(
             qs_new, us_new, labels_new, sw_acc, sw_att = replica_exchange_sweep(
                 qs, us, labels, betas_arr, parity, k_swap
             )
-            # Reindex cached (gs, Js, cs) whenever adjacent pairs swapped (no recomputation).
+            # Reindex cached (gs, Js, Ls, cs) whenever adjacent pairs swapped (no recomputation).
             if n_replicas >= 2:
                 swapped = sw_acc > 0.5
                 perm = jnp.arange(n_replicas, dtype=jnp.int32)
@@ -613,17 +927,17 @@ def run_parallel_tempering_chmc(
                     perm + 1,
                     jnp.where(jnp.concatenate([jnp.array([False]), swapped]), perm - 1, perm),
                 )
-                gs_new, Js_new, cs_new = gs[perm], Js[perm], cs[perm]
+                gs_new, Js_new, Ls_new, cs_new = gs[perm], Js[perm], Ls[perm], cs[perm]
             else:
-                gs_new, Js_new, cs_new = gs, Js, cs
-            return (qs_new, us_new, gs_new, Js_new, cs_new, labels_new), (
+                gs_new, Js_new, Ls_new, cs_new = gs, Js, Ls, cs
+            return (qs_new, us_new, gs_new, Js_new, Ls_new, cs_new, labels_new), (
                 qs_new, us_new, labels_new, acc_mean, sw_acc, sw_att, c_max, t_max
             )
 
         round_keys = jax.random.split(ens_key, n_rounds)
         round_indices = jnp.arange(n_rounds, dtype=jnp.int32)
         _, outputs = jax.lax.scan(
-            round_body, (q0, u0, g0, J0, c0, labels0), (round_indices, round_keys)
+            round_body, (q0, u0, g0, J0, L0, c0, labels0), (round_indices, round_keys)
         )
         return outputs
 

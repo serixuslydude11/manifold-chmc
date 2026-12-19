@@ -1,0 +1,338 @@
+# Complete Technical Monograph & Repository Guide: `manifold-chmc`
+
+> **Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials via Symplectic Constrained Hamiltonian Monte Carlo (`RATTLE-CHMC`)**
+
+This document explains **everything inside the `manifold-chmc/` folder**: the scientific motivationevery mathematical derivationevery source module and functionevery verification testevery benchmark datasetevery exported `.svg`/`.stl`/`.html`/`.png` artifactevery CLI commandand a detailed roadmap of **all further tasks and future research directions**.
+
+---
+
+## Table of Contents
+1. [Part I — Scientific MissionPositioning & Invariants](#part-i--scientific-mission-positioning--invariants)
+2. [Part II — Complete Folder Tree & File-by-File Map](#part-ii--complete-folder-tree--file-by-file-map)
+3. [Part III — Deep Walkthrough of Every Source Module (`src/manifold_chmc/`)](#part-iii--deep-walkthrough-of-every-source-module-srcmanifold_chmc)
+4. [Part IV — Complete Verification Suite (`tests/` — 32 Automated Tests)](#part-iv--complete-verification-suite-tests--32-automated-tests)
+5. [Part V — DocumentationDatasetsExports & Colab Notebook](#part-v--documentation-datasets-exports--colab-notebook)
+6. [Part VI — Master Verified Quantitative Results Compendium](#part-vi--master-verified-quantitative-results-compendium)
+7. [Part VII — Complete Reproducibility Command Playbook](#part-vii--complete-reproducibility-command-playbook)
+8. [Part VIII — Further Tasks & Future Research Roadmap](#part-viii--further-tasks--future-research-roadmap)
+
+---
+
+## Part I — Scientific MissionPositioning & Invariants
+
+### 1.1 Why `manifold-chmc` Exists
+Deployable origami metamaterials (Miura-ori auxetic sheetsmulti-stable Kresling towersKuribayashi–You cylindrical waterbomb stents) convert inexpensive flat sheets into programmable 3D actuators and biomedical devices. Simulating and inverse-designing them faces **four coupled challenges**:
+1. **CurvedHigh-Codimension Constraint Manifolds:** Rigid or inextensible panels confine realizable vertex positions $q \in \mathbb{R}^{3N}$ to a thin nonlinear manifold $\mathcal{M} = \{q \in \mathbb{R}^{3N} : c(q) = 0\}$ where codimension $M \approx 0.8\text{–}0.9 \times 3N$. Ambient penalty random-walk MCMC suffers exact $O(k_{\mathrm{pen}}^{-1/2})$ exploration collapse when forced onto $\mathcal{M}$ (proven quantitatively in [docs/penalty_sweep.json](penalty_sweep.json): **`21,454×`** collapse at $k_{\mathrm{pen}} = 10^{10}$).
+2. **Finite-Thickness Self-Intersection Physics:** Zero-thickness kinematic models admit physically impossible inside-out folding branches that jam or tear upon fabrication (proven quantitatively on both Kresling cells and 60-DOF cylindrical stents).
+3. **Disconnected Multi-Stable Snapping Basins:** Multi-story Kresling towers have $2^S$ disconnected topological equilibria separated by deep elastic buckling barriers ($\approx 30\,k_B T$ per story). Single-temperature samplers and multi-start gradient optimizers stay trapped in the initial basin ($1/2^S$ coverage).
+4. **Valid Differentiable Inverse Design:** Naive backpropagation through discrete Metropolis–Hastings accept/reject steps yields broken gradients. Valid inverse design requires either **thermodynamic free-energy gradients** over discovered basins or **KKT Implicit Function Theorem (IFT) adjoint differentiation** at constrained equilibria.
+
+### 1.2 Academic Positioning (ISEF / Thesis Differentiation)
+Plain random-walk MCMC on zero-thickness origami/linkages already won a top prize at Regeneron ISEF 2026. Therefore`manifold-chmc` is **never** positioned as "faster MCMC for origami." It leads with the **physics + geometry + differentiable inverse-design breakthrough**:
+- Exact manifold sampling on $T^*\mathcal{M}$ preserving Hausdorff surface measure,
+- Smooth $C^2$ finite-thickness VF/EE IPC panel contact,
+- Non-reversible parallel tempering (`PT-CHMC`) mapping $100\%$ of disconnected snapping branches ($2/2$$4/4$$8/8$),
+- Exact accept/reject-free inverse design verified on sub-\$1 printable cardstock templates.
+
+### 1.3 Hard Engineering Stack & Four Non-Negotiable Invariants
+- **Hardware & Budget:** \$0 budget`0 MB` external datasets; built and benchmarked locally on Apple Silicon (`arm64`macOS) CPU-only with optional free Google Colab GPU support.
+- **Virtual Environment (`.venv/`):** Python `3.15.0``jax 0.12.1``numpy 2.5.5``scipy 1.18.1``pytest 9.2.0``optax 0.2.9``plotly 7.2.0``trimesh 5.2.5``matplotlib 3.11.2`.
+- **Precision:** Strict `jax.config.update("jax_enable_x64"True)` everywhere (`float64`).
+- **Four Non-Negotiable Verification Rules:**
+  1. **Gradient Fidelity:** Every physics energy term passes `jax.test_util.check_grads(...order=1modes=["rev"]rtol=1e-5atol=1e-6)` in `float64`.
+  2. **Manifold & Tangent Invariants:** Every `RATTLE` step satisfies $\|c(q)\|_\infty < 10^{-6}$ and $\|J(q)p\|_\infty < 10^{-6}$ (in practice achieved at $10^{-16}\text{–}10^{-10}$).
+  3. **Symplectic Time-Reversibility:** Integrating forward $L$ stepsnegating $p \to -p$and integrating backward $L$ steps returns to $(q_0-p_0)$ within $< 10^{-5}$and every CHMC proposal enforces the Lelièvre–Rousset–Stoltz reversibility check.
+  4. **No Differentiating Through MH Accept/Reject:** Inverse design uses strictly thermodynamic free-energy expectations or exact KKT-IFT adjoints.
+
+---
+
+## Part II — Complete Folder Tree & File-by-File Map
+
+```text
+manifold-chmc/
+├── .gitignore                              # Excludes .venv/__pycache__/*.pyc.pytest_cache/.DS_Storebuild artifacts
+├── README.md                               # Concise repository overviewquick-start commands & headline results
+├── pyproject.toml                          # Setuptools package metadatadependencies & pytest configuration
+│
+├── src/manifold_chmc/                      # Core installable Python package (10 implementation modules)
+│   ├── __init__.py                         # Package root (__version__ = "0.1.0")
+│   ├── geometry/
+│   │   ├── __init__.py                     # Re-exports mesh generators and SVG/STL exporters
+│   │   ├── mesh.py                         # BarHingeMesh + Miura-oriKresling towerswaterbomb cylindrical stents
+│   │   └── export.py                       # Exact isometric 2D BFS unfoldingSVG cut-fold patterns & watertight STL meshes
+│   ├── physics/
+│   │   ├── __init__.py                     # Re-exports N5B8 elastic terms & IPC VF/EE + spatial-hash broad-phase contact
+│   │   ├── bar_hinge.py                    # NaN-guarded N5B8 axial bar & wrapped quadratic dihedral hinge energies
+│   │   └── contact.py                      # Exact 7-region VF & 9-region EE distancesC1 mollifierC2 IPC barrierO(N) spatial hash
+│   ├── samplers/
+│   │   ├── __init__.py                     # Re-exports RATTLE-CHMCVerlet-CHMCPT-CHMC & all baselines
+│   │   ├── rattle_chmc.py                  # FSAL-Cholesky chord-Newton RATTLE-CHMCexact Verlet-CHMC & DEO/SEO PT-CHMC
+│   │   └── baselines.py                    # Tuned ambient RW-MCMC (Robbins-Monro 0.234)pure-JAX Adam & SciPy L-BFGS-B
+│   ├── design/
+│   │   ├── __init__.py                     # Re-exports KKT solverIFT adjointfree-energy gradients & design pipelines
+│   │   └── inverse.py                      # KKT Newton + IFT adjointthermodynamic free-energy optKresling & 60-DOF stent pipelines
+│   └── eval/
+│       ├── __init__.py                     # Re-exports metricsbenchmarksPlotly visualizers & matplotlib figure generators
+│       ├── benchmarks.py                   # Geyer IPS ESSsplit R-hatcollision checks12->243 DOFbranch & penalty suites
+│       ├── visualize.py                    # Interactive Plotly 3D mesh viewersfolding animations & Phase 4 summary HTML
+│       └── figures.py                      # Publication-grade 300 DPI PNG + vector SVG figure generator (Figures 1–5)
+│
+├── tests/                                  # Complete automated verification suite (32 tests)
+│   ├── test_kill_spike.py                  # Phase 0/1: rigid foldabilitycheck_gradsRATTLE reversibilityCHMC vs RW-MCMC (4 tests)
+│   ├── test_phase2_contact_and_meshes.py   # Phase 2 + Verlet: VF/EE QP exactnessC2/mollifiermeshesspatial hash & Verlet-CHMC (12 tests)
+│   ├── test_phase3_parallel_tempering.py   # Phase 3: beta scalingellipse Hausdorff measuredetailed balanceS^1 & Kresling PT (5 tests)
+│   ├── test_phase4_benchmarks.py           # Phase 4 + Penalty: baselinesESS/R-hat12->243 scalingS=1/S=2 branchespenalty sweep (5 tests)
+│   └── test_phase5_inverse_and_export.py   # Phase 5 + Stent + Figs: IFT vs FD (ellipse/Kresling/stent)FE gradsSVG/STL/HTMLfigs (6 tests)
+│
+├── docs/                                   # Specificationslab notebookpapersguides & archived JSON benchmarks
+│   ├── PROJECT_SPEC.md                     # Original Phase 1–5 engineering specification
+│   ├── lab_log.md                          # Chronological lab notebook with exact dated measurements (zero estimates)
+│   ├── paper.md                            # Publication-style technical research paper (Markdown)
+│   ├── paper.tex                           # Self-contained two-column LaTeX research manuscript
+│   ├── presentation_and_qa.md              # 12-slide deck blueprint48x36" poster layoutdemo script & 15 judge Q&A answers
+│   ├── complete_guide.md                   # THIS FILE: exhaustive guide to literally everything in the folder & further tasks
+│   ├── phase4_benchmarks.json              # Verified 12->243 DOF scaling & S=1S=2 5-method branch coverage measurements
+│   ├── penalty_sweep.json                  # Verified k_pen = 1e4 -> 1e10 RW-MCMC collapse sweep vs RATTLE-CHMC
+│   ├── high_dof_verlet_scaling.json        # Verified 243 -> 363 -> 507 DOF exact Verlet + chord-Newton RATTLE-CHMC measurements
+│   └── kresling_s3_branches.json           # Verified 3-story (48 DOFs8 branches) 5-method Kresling branch coverage measurements
+│
+├── notebooks/
+│   └── manifold_chmc_colab.ipynb           # 12-cell interactive notebook (AST-verified) for local CPU or free Google Colab GPU
+│
+└── exports/                                # Fabrication templateswatertight 3D modelsinteractive HTMLsresults & figures
+    ├── phase5_results.json                 # Full Kresling FE + Kresling IFT + Stent IFT + SVG/STL metadata & step histories
+    ├── stent_design_results.json           # Full 60-DOF zero- vs finite-thickness waterbomb stent IFT traces & metrics
+    ├── kresling_zero_thickness.svg         # Cardstock pattern: zero-thickness Kresling (all-mountain inverted; jams!)
+    ├── kresling_finite_thickness.svg       # Cardstock pattern: finite-thickness IPC+IFT Kresling (4M/4V; clean snap!)
+    ├── miura_ori_2x2.svg                   # Cardstock pattern: 75-DOF rigid-foldable Miura-ori 2x2 tessellation
+    ├── cylindrical_stent_waterbomb.svg     # Cardstock pattern: 6-cell cylindrical waterbomb stent (512 x 120 mm strip)
+    ├── stent_ift_finite.svg                # Cardstock pattern: 4-cell finite-thickness IPC+IFT waterbomb stent (352 x 120 mm)
+    ├── kresling_zero_deployed.stl          # Watertight solid STL: zero-thickness Kresling (deployed)
+    ├── kresling_zero_collapsed.stl         # Watertight solid STL: zero-thickness Kresling (collapsedself-intersecting)
+    ├── kresling_finite_deployed.stl        # Watertight solid STL: finite-thickness IPC+IFT Kresling (deployed)
+    ├── kresling_finite_collapsed.stl       # Watertight solid STL: finite-thickness IPC+IFT Kresling (collapsedclean)
+    ├── miura_ori_2x2.stl                   # Watertight solid STL: Miura-ori 2x2 sheet
+    ├── cylindrical_stent_pleated.stl       # Watertight solid STL: 6x2 pleated Kuribayashi-You stent
+    ├── cylindrical_stent_waterbomb.stl     # Watertight solid STL: 6x1 popped 3D waterbomb stent
+    ├── stent_ift_zero.stl                  # Watertight solid STL: 4x1 zero-thickness crushed/inverted stent
+    ├── stent_ift_finite.stl                # Watertight solid STL: 4x1 finite-thickness IPC+IFT crimped stent
+    ├── kresling_pt_snapping.html           # Interactive Plotly 3D animation: PT-CHMC snapping trajectory (P_col target 0.80)
+    ├── kresling_finite_collapsed_3d.html   # Interactive Plotly 3D viewer: finite-thickness Kresling collapsed equilibrium
+    ├── cylindrical_stent_deployment.html   # Interactive Plotly 3D animation: 6x2 pleated stent deployment (15 -> 75 deg)
+    ├── stent_ift_deployment.html           # Interactive Plotly 3D animation: 4x1 finite-thickness IPC+IFT stent crimping
+    ├── phase4_benchmark_summary.html       # Interactive Plotly summary of Phase 4 DOF scaling & branch coverage
+    └── figures/                            # 5 publication-grade figures (300 DPI PNG + vector SVG pairs)
+        ├── fig1_scaling_and_penalty_collapse.{png,svg}
+        ├── fig2_branch_discovery.{png,svg}
+        ├── fig3_inverse_design_thickness.{png,svg}
+        ├── fig4_crease_patterns.{png,svg}
+        └── fig5_verlet_scaling_and_s3_tower.{png,svg}
+```
+
+---
+
+## Part III — Deep Walkthrough of Every Source Module (`src/manifold_chmc/`)
+
+### 3.1 `geometry/mesh.py` — Parametric Origami & Metamaterial Mesh Generators
+**Core Data Structure:** `BarHingeMesh` (frozen dataclass) stores:
+- `vertices (N3)``triangles (F3)` (verified outward/consistent manifold winding),
+- `bars (E2)``bar_rest_lengths (E,)``bar_stiffness (E,)`,
+- `hinges (H4)` as `(ijkl)` where `(jk)` is the shared interior edge and `(il)` are opposite triangle vertices`hinge_rest_angles (H,)``hinge_stiffness (H,)``hinge_is_crease (H,)` (distinguishing fold creases from triangulated facet diagonals),
+- `non_adjacent_pairs (P2)` (legacy Phase 0/1 vertex–vertex pairs).
+
+**Key Builders & Mathematics:**
+1. **`_build_bar_hinge_mesh(...)`**: Validates every triangle is non-degeneratechecks every interior edge is shared by at most 2 triangles with opposite half-edge orientations (guaranteed consistent manifold orientation!)extracts all bars and interior hinge quadruplescomputes analytical signed rest dihedral angles `_compute_dihedral_np`and assigns crease vs. facet stiffnesses.
+2. **`make_miura_ori_tessellation(n_rowsn_colsabalpha_degfold_angle_deg...)`** (and `make_miura_ori_cell` for `1×1`):
+   - Generates exact 1-DOF rigid-foldable Miura-ori zig-zag parallelogram sheets with $(2n_{\mathrm{rows}}+1)\times(2n_{\mathrm{cols}}+1)$ vertices (ranging from `27` DOFs at `1×1` to `507` DOFs at `6×6` and beyond).
+   - Enforces the exact geometric domain bound `fold_angle_deg < min(alpha_deg180 - alpha_deg)` (audited & fixed so obtuse `alpha_deg` cannot approach division by zero).
+   - Every bar length is invariant to `< 1e-13` across all fold angles; facet diagonals remain identically flat (`0.0` rad); Euler characteristic $V - E + F = 1$; interior vertices satisfy Maekawa's theorem ($|M - V| = 2$).
+3. **`make_kresling_tower(n_storiesn_sidesradiusstory_heighttwist_degchirality...)`** (plus `make_kresling_cell` and `kresling_dual_state`):
+   - Builds $S$-story cylindrical chiral Kresling towers ($V - E + F = 0$) supporting `"alternating"` (canceling net end-to-end twist over even stories) and `"uniform"` chirality.
+   - **`kresling_dual_state(n_sidesradiusheighttwist_deg)`** computes the exact second zero-bar-strain bistable twin:
+     $$\theta_{\mathrm{dual}} = \pi - \frac{2\pi}{n} - \theta\qquad h_{\mathrm{dual}} = \sqrt{h^2 + 4R^2\!\left(\sin^2\!\tfrac{\theta}{2} - \sin^2\!\tfrac{\theta_{\mathrm{dual}}}{2}\right)}.$$
+   - Because each story can sit independently in Deployed (`D`) or Collapsed (`C`)an $S$-story tower has $2^S$ exact degenerate zero-bar-strain equilibria (`S=1`: 2`S=2`: 4`S=3`: 8).
+4. **`make_cylindrical_stent(n_circn_axialabdeployment_angle_degbranch...)`**:
+   - Generates Kuribayashi–You waterbomb cylindrical stents where each flat $2b \times 2a$ unit cell is triangulated into 6 triangles around a central degree-6 waterbomb vertex. Every bar has exact length in $\{ab2a\sqrt{a^2+b^2}\}$ to `< 1e-13` across deployment angle $\psi \in (0180^\circ - 180^\circ/n_{\mathrm{circ}})$.
+   - `branch="pleated"`: arbitrary-`n_axial` staggered star-pleated cylinder.
+   - `branch="waterbomb"`: single-ring popped 3D symmetric waterbomb branch (Chen et al.2016) with nonzero dihedral angles on all 6 creases around every vertexcoinciding identically with `"pleated"` at the bifurcation $\psi = 90^\circ - 180^\circ/n_{\mathrm{circ}}$.
+
+### 3.2 `geometry/export.py` — Isometric 2D SVG Patterns & Watertight 3D STL Meshes
+1. **`unfold_mesh_2d(meshqangle_tolglue_tab_widthinclude_facet_diagonals)`**:
+   - Unfolds any developable 3D triangulated mesh into 2D using BFS triangulation (`_place_third_vertex_2d`)preserving all 3D triangle edge lengths to **`< 1.8e-15`** (`max_length_error`).
+   - Detects topological cylinders automatically via Euler characteristic `V - E + F == 0` and introduces a clean longitudinal seam cut along the $\theta = \pm\pi$ meridian so the tube unrolls into a single contiguous flat strip.
+   - Computes the exact **minimum-area enclosing bounding box** via `scipy.spatial.ConvexHull` and applies a proper 2D rotation (`det = +1`) so strips lie horizontally (e.g.`cylindrical_stent_waterbomb.svg`: `512 × 120 mm` instead of tilted 45°).
+   - Attaches outward trapezoidal **glue tabs** along cylindrical cut seams and classifies the seam hinge fold sign using the **true 3D dihedral angle** (audited & fixed so zero- vs. finite-thickness crease signs are 100% faithful).
+2. **`export_svg_pattern(...)`**: Writes cleanstandalone metric-mm XML `.svg` files with color-coded semantic layers (`panels``cut_lines` red solid`mountain_folds` blue dashed`valley_folds` green dash-dot`glue_tabs``annotations` including a `50 mm` physical calibration scale bar).
+3. **`build_thickened_trimesh(...)` & `export_stl_mesh(...)`**: Extrudes each triangle symmetrically by $\pm \frac{1}{2}t$ along its outward face normal (with edge-bridged side quads and clean vertex offsets) to produce **100% `trimesh`-verified watertightconsistently-wound solid `.stl` meshes** ready for 3D printing or CAD inspection.
+
+### 3.3 `physics/bar_hinge.py` — Differentiable `N5B8` Elastic Energy
+- **`bar_energy(qbarsrest_lengthsstiffness)`**:
+  $$U_{\mathrm{bar}}(q) = \frac{1}{2}\sum_{e=(u,v)} k_e \left(\sqrt{\|q_v - q_u\|_2^2 + 10^{-18}} - L_e^0\right)^2.$$
+- **`dihedral_angles(qhinges)`**: Computes signed dihedrals $\phi \in [-\pi\pi]$ via $\operatorname{atan2}(\langle m \times n\hat{b}\rangle\langle mn\rangle)$ with a **double-`where` guard** (`x^2 + y^2 > 1e-48`) that prevents `0/0` `NaN` reverse-mode gradients even if a triangle collapses to zero area.
+- **`hinge_energy(qhingesrest_anglesstiffness)`**: Uses branch-cut-free angle wrapping $\Delta\phi = \operatorname{atan2}(\sin(\phi - \phi^0)\cos(\phi - \phi^0))$ inside the quadratic potential $U_{\mathrm{hinge}} = \frac{1}{2}\sum k_h (\Delta\phi_h)^2$.
+- **`total_elastic_energy(qmesh)`**: Returns $U_{\mathrm{bar}} + U_{\mathrm{hinge}}$ (combining fold creases and triangulated facet bending).
+
+### 3.4 `physics/contact.py` — Exact $C^2$ IPC VF/EE Contact & $O(N)$ Spatial-Hash Broad-Phase
+- **`ipc_log_barrier(dd_hatkappa)`**: Smooth $C^2$ barrier $b(d) = -\kappa(d-\hat{d})^2\ln(d/\hat{d})$ for $0 < d < \hat{d}$ and $0$ for $d \ge \hat{d}$with double-`where` clamping at `1e-18` so reverse-mode AD never hits `log(0)` or `1/0`. Verified against analytical Taylor limits $b'(\hat{d}-\delta) = -3\kappa\delta^2/\hat{d}$ and $b''(\hat{d}-\delta) = 6\kappa\delta/\hat{d}$.
+- **`point_triangle_distance_sq(pabc)`**: Exact 7-Voronoi-region Euclidean distance squared (3 vertices3 edges1 interior face; Ericson 2005)using a **scale-invariant** face non-degeneracy predicate $\|n\|^2 > 10^{-24}\|b-a\|^2\|c-a\|^2$ (verified to `9.024e-13` vs. SciPy SLSQP and down to scale `1e-8`).
+- **`edge_edge_distance_sq(a0a1b0b1)`**: Exact 9-Voronoi-region segment–segment squared distance (4 endpoint–endpoint4 endpoint–segment1 skew interior)verified to **`2.665e-15`** vs. an exact 9-face KKT QP solverwith dead fallback code removed (`1.30×` faster reverse-mode `grad`).
+- **`edge_edge_mollifier(cross_sqeps_x)`**: Smooth $C^1$ IPC cross-product mollifier $e_m(c) = (-c/\varepsilon_x + 2)(c/\varepsilon_x)$ for $c < \varepsilon_x = 10^{-3}(L_a^0)^2(L_b^0)^2$guaranteeing smooth finite gradients across parallel and collinear edge alignments ($\theta \in [0\pi/2]$).
+- **`ContactPairs`** (registered JAX pytree) + **`build_contact_pairs(mesh)`**: Enumerates all non-incident VF and disjoint EE primitive pairs.
+- **`build_broadphase_contact_pairs(meshqcutoff...)`****`filter_broadphase_pairs(...)`**and **`verlet_skin_max_displacement(...)`**:
+  - $O(N)$ 3D integer-grid spatial hash over AABBs padded by $\frac{1}{2}\text{cutoff}$. Proven **zero false negatives** (exact set identity with brute-force AABB filtering across Miura-oriKreslingand Stent meshesfor both single states and multi-chain bounding envelopes).
+  - **Triangle-Inequality Verlet Exactness Guarantee:** With `cutoff = thickness + skin`any state whose max per-vertex displacement outside the reference bounding envelope satisfies $2\Delta_{\max} < \text{skin}$ ensures every excluded pair has $d(q) > \text{thickness}$making broad-phase IPC energy and gradients **bit-for-bit identical (`0.0` error)** to all-pairs IPC while pruning `6.6×` of pairs (`149,461 → 22,636`) at `507` DOFs!
+
+### 3.5 `samplers/rattle_chmc.py` — Symplectic `RATTLE-CHMC`Exact `Verlet-CHMC` & `PT-CHMC`
+- **Core Symplectic Integrator (`_rattle_step_fsal``rattle_step``rattle_trajectory`):**
+  - Integrates $H_\beta(qp) = \beta U(q) + \frac{1}{2}\|p\|_2^2$ on $T^*\mathcal{M}$ with **First-Same-As-Last (FSAL)** caching of `(ugrad UJLc_res)`where `L` is the lower-triangular SPD Cholesky factor of $JJ^\top + \text{reg}\,I$.
+  - **FSAL-Cholesky Chord-Newton `SHAKE`:** Solves the nonlinear position constraint $c(q_{\mathrm{trial}} - \Delta t J_0^\top \lambda) = 0$ in $O(M^2)$ per iteration via `cho_solve((L0True)c_val / step_size)` with early exit (`stop_tol = max(10^-2 * tol10^-14)`)eliminating `n_shake` Jacobian evaluationsmatrix productsand $O(M^3)$ LU factorizations—backed by an automatic 4-iteration full-Newton fallback if chord-Newton ever fails to reach `tol`.
+  - **Tangent Velocity Projection (`_project_with_cho`):** Reuses the newly factored `L1` of $J_1 J_1^\top$ so $\|J(q_{n+1})p_{n+1}\|_\infty \sim 10^{-11}\text{–}10^{-13}$.
+- **Reversible Constrained HMC (`_chmc_step_cached``chmc_step``run_chmc_chains`):**
+  - Samples projected tangent momentum $p_0 \sim \Pi_{T_{q_0}\mathcal{M}}\mathcal{N}(0I_D)$integrates $L$ steps forward and $L$ steps backward (with $-p_L$)enforces the **Lelièvre–Rousset–Stoltz reversibility check** on both position and momentum (`< rev_tol = 1e-5`)and applies the exact Metropolis criterion on $H_\beta$. Vectorized across chains via `jax.jit(jax.vmap(...))` + `jax.lax.scan`.
+- **Exact Verlet-Skin Broad-Phase CHMC (`run_verlet_chmc_chains` -> `VerletCHMCStats`):**
+  - Runs `RATTLE-CHMC` in chunks over an $O(N)$ spatial-hash contact list padded to static bucket sizes using **5 far-away sentinel vertices** (`x = 1e62e6`) so JAX compiles **only once** across rebuilds.
+  - Tracks exact per-vertex box excursion across **every single intermediate leapfrog and reversed-trajectory step**; if $2\Delta_{\max} \ge \text{skin}$automatically widens `skin` and replays that exact chunk with the identical PRNG key—preserving 100% exact detailed balance and zero approximation while accelerating `243` DOFs by **`4.9×`** (`103.6s → 21.2s`) and scaling smoothly to **`507` DOFs in `61.5s`** on CPU!
+- **Parallel Tempering (`make_beta_ladder``replica_exchange_sweep``count_round_trips``run_parallel_tempering_chmc`):**
+  - Runs $K$ temperature replicas in parallel via nested `vmap` + `scan` with per-replica step sizes $\Delta t_k \propto (\beta_k/\beta_0)^{-1/2}$.
+  - Supports **Deterministic Even–Odd (`"deo"`Syed et al. 2022)** ballistic replica transport and **Stochastic Even–Odd (`"seo"`)** swaps.
+  - Reindexes cached `(gsJsLscs)` via swap permutation with zero redundant recomputation!
+
+### 3.6 `samplers/baselines.py` — Fairly Tuned Ambient Baselines
+- **`make_penalized_potential(Ucpenalty_k)`**: Constructs $U_{\mathrm{pen}}(q) = U(q) + \frac{1}{2}k_{\mathrm{pen}}\|c(q)\|_2^2$.
+- **`tune_random_walk_std(...)`**: Robbins–Monro log-scale pilot adaptation targeting the Roberts–Gelman–Gilks optimal `0.234` acceptance rate (clipped cleanly down to `1e-10` so extreme penalties like $k_{\mathrm{pen}} = 10^{10}$ tune accurately).
+- **`run_random_walk_baseline(...)`**: Deduplicated vectorized `jax.vmap` isotropic random-walk MH returning `RandomWalkStats`.
+- **`run_adam_baseline(...)`**: Multi-start pure-JAX Adam optimizer (`n_restarts` in parallel via `vmap`NaN-safe update masking).
+- **`run_lbfgs_baseline(...)`**: Multi-start SciPy `L-BFGS-B` backed by JIT-compiled `jax.value_and_grad`.
+
+### 3.7 `design/inverse.py` — Accept/Reject-Free Differentiable Inverse Design
+1. **Constrained KKT Equilibrium Solver (`solve_constrained_equilibrium` -> `ConstrainedEquilibrium`):**
+   - Uses a `weakref.WeakKeyDictionary` JIT cache (`_get_kkt_fns`) for `(Ugrad Ujac chess L_lag)`.
+   - Solves $\nabla_q U + J_q^\top \lambda = 0c(q\theta) = 0$ via second-order symmetric KKT Newton with reduced-Hessian nullspace inertia control ($Z^\top H Z \succ 0$)an exact $L_1$ merit line searchand a **Maratos-effect KKT-contraction safeguard** (accepting full Newton steps when KKT residual strictly contracts by `0.8×`).
+2. **Exact IFT Adjoint Differentiation (`implicit_equilibrium_grad``implicit_equilibrium_jacobian`):**
+   - Solves one symmetric KKT adjoint system $K[v_q; v_\lambda] = [\nabla_q \mathcal{L}; 0]$ and returns $\nabla_\theta \mathcal{L} - \nabla_\theta(\langle v_q\nabla_q\mathcal{L}_{\mathrm{Lag}}\rangle + \langle v_\lambdac\rangle)$supporting $\theta$ inside **both** $U(q,\theta)$ and $c(q,\theta)$ (verified to `1.13e-8` on 24-DOF Kresling and `2.04e-10` on 60-DOF stent).
+3. **Thermodynamic Free-Energy Gradients (`free_energy_gradient``free_energy_diff_gradient``basin_kl_gradient`):**
+   - Computes $\nabla_\theta F_k = \mathbb{E}_{\pi_\theta^{(k)}}[\nabla_\theta U_\theta]$ and the bounded Bernoulli KL gradient $\beta(p_B^* - p_B(\theta))(\nabla F_B - \nabla F_A)$ without touching discrete MH accept/reject steps.
+4. **End-to-End Design Pipelines:**
+   - **`optimize_kresling_free_energy`**: Programs bistable Kresling basin occupancy via balanced split-basin `PT-CHMC` + cosine-decayed `optax.adam`followed by an independent 100%-deployed validation run.
+   - **`optimize_kresling_thickness_ift`**: Maximizes axial stroke while balancing both bistable wells using exact IFT with basin-preservation step backtracking (`kappa = 0` jams/inverts past `-180° → +174.5°`; `kappa = 500d_hat = 0.16` snaps cleanly at `-168.0°``d_col = 0.1324`).
+   - **`optimize_stent_thickness_ift`**: Optimizes the 60-DOF Kuribayashi–You waterbomb stent (`n_circ = 4n_axial = 1``44` bars + `6` symmetric Eckart COM/rotation constraints = `50` constraintstopologically partitioned into 3 symmetric crease families) for radial crimping (`kappa = 0` crushes to `d = 0.0000``+151.9°`; `kappa = 500d_hat = 0.25` achieves `-35.75%` outer area compaction at `d = 0.2462``-165.7°``|c| <= 4.92e-14`).
+   - **`run_phase5_pipeline`**: Executes all three designs and exports all `.svg``.stl``.html`and `.json` files in `exports/`.
+
+### 3.8 `eval/benchmarks.py``eval/visualize.py` & `eval/figures.py`
+- **`benchmarks.py`**: Multi-chain Vehtari/Gelman Geyer-IPS `compute_ess`split `compute_rhat`chunked `check_self_intersections``compute_branch_coverage`problem factories (`hinge_1` 12 DOFs → `miura_4x4` 243 DOFs and arbitrary `miura_RxC`arbitrary-story alternating Kresling towers)`.lower().compile()` timing in `run_scaling_benchmark`5-method `run_branch_coverage_benchmark``run_penalty_sweep_benchmark`Markdown/JSON formattersand CLI (`--mode scaling|branches|penalty|all`).
+- **`visualize.py`**: `plot_origami_mesh_3d` (panels + colored boundary/mountain/valley creases)`plot_folding_animation_3d` (global bounding box preventing camera jumpPlay/Pause + frame slider)and `plot_benchmark_summary`.
+- **`figures.py`**: Generates 5 colorblind-safe (Okabe–Ito palette) 300 DPI `.png` + vector `.svg` figures strictly from archived JSON measurements and live isometric unfoldings (`generate_all_figures`).
+
+---
+
+## Part IV — Complete Verification Suite (`tests/` — 32 Automated Tests)
+
+Run anytime with `.venv/bin/pytest -v -s` (strict `float64`):
+
+| Test File | Tests | What Each Test Mathematically Proves |
+| :--- | :---: | :--- |
+| [`test_kill_spike.py`](../tests/test_kill_spike.py) | 4 | (1) Exact Miura-ori rigid foldability (`< 1e-13`); (2) `check_grads` on Miura & Kresling elastic + VV contact; (3) `RATTLE` 12-step forward-backward reversibility (`< 1e-5`) & manifold/tangent invariants (`< 1e-6`); (4) 16-chain `vmap` CHMC vs. ambient RW-MCMC (`ESS/s` & `max|c|`). |
+| [`test_phase2_contact_and_meshes.py`](../tests/test_phase2_contact_and_meshes.py) | 12 | (1–4) Exact VF (7-region) & EE (9-region) squared distances vs. SciPy SLSQP (`9.0e-13`) & 9-face KKT QP (`2.7e-15`)1st/2nd-order `check_grads`scale `1e-8` & degenerate NaN safety; (5) $C^2$ IPC Taylor limits & mollified parallel EE grads ($\theta = 0..\pi/2$); (6) VF/EE catching collisions invisible to VV; (7–9) Miura tessellations (`1×1..4×4`)Kresling towers (`S=1..4` + dual state)cylindrical stents (`pleated` + `waterbomb` + bifurcation); (10) End-to-end `check_grads` up to `96` DOFs; (11) Active-IPC `RATTLE` reversibility & closure repulsion; (12) Exact zero-false-negative spatial-hash broad-phase + `run_verlet_chmc_chains` with forced automatic replay. |
+| [`test_phase3_parallel_tempering.py`](../tests/test_phase3_parallel_tempering.py) | 5 | (1) `beta != 1` $O(\Delta t^2)$ Hamiltonian conservation & exact Boltzmann moments on $S^1$; (2) Exact Hausdorff surface measure on curved ellipse (`1.563–1.578` vs exact `1.559`); (3) Replica-exchange detailed balance (analytical `1e-14`100k empiricalDEO/SEO invarianceround trips); (4) Deep double-well on $S^1$ (`beta*dU = 14.5`PT matches exact quadrature `0.730` vs `0.728`); (5) Real Kresling bistable snapping (`29.8 k_BT`active VF/EE IPC`0` hits). |
+| [`test_phase4_benchmarks.py`](../tests/test_phase4_benchmarks.py) | 5 | (1) Tuned RW-MCMCpure-JAX AdamSciPy L-BFGS-B baselines; (2) ESSsplit R-hatcollision & branch coverage metrics on synthetic i.i.d./AR(1)/stuck traces; (3) `12 → 243` DOF factoriesJacobian rank`check_grads`compact scaling runner; (4) `S=2` 4-branch degeneracy (`n=34`) & compact 5-method branch runner; (5) Penalty-matched `RW-MCMC` collapse monotonic test. |
+| [`test_phase5_inverse_and_export.py`](../tests/test_phase5_inverse_and_export.py) | 6 | (1) KKT equilibrium + IFT Jacobian & adjoint vs. central FD on ellipse & 24-DOF active-IPC Kresling (`1.13e-8`); (2) Free-energy & KL gradients vs. exact SciPy quadrature on $S^1$; (3) Kresling free-energy programmingzero- vs. finite-thickness inside-out inversion check & `n_sides=5` regression; (4) Isometric SVG (`< 1e-12`horizontal `ConvexHull` boxexact M/V counts)watertight STL (`trimesh`)Plotly HTMLs; (5) 60-DOF stent IFT vs. central FD (`2.04e-10`) & zero- vs. finite-thickness crimping; (6) All publication static figures generation check. |
+
+---
+
+## Part V — DocumentationDatasetsExports & Colab Notebook
+
+- **Research Manuscripts & Guides (`docs/`):**
+  - [`docs/paper.md`](paper.md) & [`docs/paper.tex`](paper.tex): Publication-ready research paper (Markdown + self-contained two-column LaTeX) citing Figures 1–4 and the sub-\$1 cardstock verification protocol.
+  - [`docs/presentation_and_qa.md`](presentation_and_qa.md): 12-slide presentation blueprint48"×36" tri-fold ISEF poster layout2-minute live demo scriptand 15 tough judge Q&A answers.
+  - [`docs/lab_log.md`](lab_log.md): Chronological scientific lab notebook recording every measured experimentbug auditoptimization speedupand pytest run with exact dates and zero fabricated numbers.
+  - [`docs/PROJECT_SPEC.md`](PROJECT_SPEC.md): Original phased specification preserved for traceability.
+- **Archived Experimental JSONs (`docs/` & `exports/`):**
+  - [`docs/phase4_benchmarks.json`](phase4_benchmarks.json): Full `12 → 243` DOF scaling sweep (`7` problems × `2` methods) + `S=1` (`2` branches) & `S=2` (`4` branches) 5-method branch coverage.
+  - [`docs/penalty_sweep.json`](penalty_sweep.json): Penalty-matched `RW-MCMC` collapse (`k_pen = 1e4..1e10`) vs. `RATTLE-CHMC`.
+  - [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json): Exact Verlet + FSAL-Cholesky chord-Newton `RATTLE-CHMC` scaling from `243 → 363 → 507` DOFs.
+  - [`docs/kresling_s3_branches.json`](kresling_s3_branches.json): 5-method branch coverage on the 3-story (`48`-DOF`8`-branch) Kresling tower.
+  - [`exports/phase5_results.json`](../exports/phase5_results.json) & [`exports/stent_design_results.json`](../exports/stent_design_results.json): Full per-iteration optimization tracesmetricsand SVG/STL export metadata.
+- **Fabrication & Visualization Outputs (`exports/`):**
+  - **5 printable `.svg` cardstock templates** (`max_length_error <= 1.8e-15`)**9 watertight `.stl` meshes** (all verified `is_watertight == True`)**5 interactive Plotly `.html` animations/viewers**and **5 publication figures** (`exports/figures/fig1..fig5.{png,svg}`).
+- **Interactive GPU Notebook (`notebooks/`):**
+  - [`notebooks/manifold_chmc_colab.ipynb`](../notebooks/manifold_chmc_colab.ipynb): 12-cell notebook (6 AST-verified Python cells) supporting both local CPU and free Google Colab GPU (auto-enabling `miura_5x5` `363`-DOF sweeps on GPU and zip-downloading `exports/`).
+
+---
+
+## Part VI — Master Verified Quantitative Results Compendium
+
+| Experiment / Benchmark | Headline Verified Metric | Exact Invariants & Safety | Source File |
+| :--- | :--- | :--- | :--- |
+| **Phase 0/1 Spike (`miura_1x1`27 DOFs)** | `RATTLE-CHMC`: `ESS/s = 168.5` (`ESS=254.7`) vs. `RW-MCMC`: `51.7` (`ESS=33.7`) | `max\|c\| = 9.93e-12``max\|Jp\| = 4.80e-11` | `tests/test_kill_spike.py` |
+| **Phase 2 Exact Distance Kernels (200 trials)** | VF vs. SLSQP: `9.024e-13`; EE vs. 9-face KKT QP: `2.665e-15` | `check_grads` passed up to `96` DOFs (`stent_pl_4x2`) | `tests/test_phase2_contact_and_meshes.py` |
+| **Phase 3 Hausdorff Measure (Ellipse)** | `CHMC = 1.5630``PT = 1.5777` vs. exact `1.5589` (angle-unif `2.0000`) | `max\|c\| < 1e-6``max\|Jp\| < 1e-6` | `tests/test_phase3_parallel_tempering.py` |
+| **Phase 4 Scaling (`12 → 243` DOFs)** | `acc = 0.919–1.000` across all 7 meshes up to `30,601` contact pairs | `max\|c\| ∈ [2.2e-161.8e-15]``0` collisions | `docs/phase4_benchmarks.json` |
+| **Penalty-Matched `RW-MCMC` Collapse** | `RW` exploration collapses **`21,454×`** at `k=1e10` (`8.3e-6` vs `0.178`) | `RW` drift `3.57e-5` still `3.6e6×` worse than CHMC | `docs/penalty_sweep.json` |
+| **Exact Verlet + Chord-RATTLE (`243 → 507` DOFs)** | `243` DOFs: `103.6s → 21.2s` (**`4.9×`**); **`507` DOFs (`149k` pairs): `61.5s`** | `acc = 0.944–0.959``max\|c\| ≤ 5.2e-10``0` hits | `docs/high_dof_verlet_scaling.json` |
+| **Multi-Stable Branch Discovery (`S=123`)** | **`PT-CHMC (DEO)`:** `2/2 (100%)``4/4 (100%)`**`8/8 (100%)`** vs. all 4 baselines `50% / 25% / 12.5%` | `123 / 90 / 66` round trips`max\|c\| ≤ 1.0e-11``0` hits | `docs/phase4_benchmarks.json``docs/kresling_s3_branches.json` |
+| **Kresling Free-Energy Programming** | Independent validation `P_col: 0.618 → 0.852` (target `0.80`) | `min_d = 0.0910``max\|c\| = 1.00e-11``0` hits | `exports/phase5_results.json` |
+| **Kresling IFT (Zero vs. Finite Thickness)** | Zero inverts past `-180° → +174.5°` (`d_min = 0.0013`); Finite snaps cleanly (`-168.0°``d = 0.1324`stroke `+16%`) | IFT vs. FD `max_err = 1.126e-08`; `max\|c\| = 2.2e-16` | `exports/phase5_results.json` |
+| **60-DOF Waterbomb Stent IFT** | Zero crushes through axis (`d = 0.0000``+151.9°`); Finite achieves **`-35.75%` outer area** (`d = 0.2462``-165.7°`) | IFT vs. FD `max_err = 2.036e-10`; `max\|c\| ≤ 4.9e-14` | `exports/stent_design_results.json` |
+
+---
+
+## Part VII — Complete Reproducibility Command Playbook
+
+Run every command from the repository root:
+
+```bash
+# 1. Run all 32 automated mathematical & integration tests (Phases 0-5 + extensions)
+.venv/bin/pytest -v -s
+
+# 2. Run Phase 4 scaling (12 -> 243 DOFs) and S=1S=2 5-method branch coverage
+PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.benchmarks --mode all --out-json docs/phase4_benchmarks.json
+
+# 3. Run penalty-matched RW-MCMC collapse sweep (k_pen = 1e4 -> 1e10)
+PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.benchmarks --mode penalty --out-json docs/penalty_sweep.json
+
+# 4. Run Phase 5 Kresling FE + Kresling IFT + 60-DOF Stent IFT & export all SVGsSTLsHTMLsJSONs
+PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.design.inverse --out-dir exports --seed 0
+
+# 5. Regenerate all 5 publication figures (300 DPI PNG + vector SVG)
+PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.figures --out-dir exports/figures
+```
+
+---
+
+## Part VIII — Further Tasks & Future Research Roadmap
+
+Everything in the core computational research engine is complete and verified. Below is the structured roadmap of **all meaningful next tasks**ordered from immediate physical/presentation impact to advanced follow-on research:
+
+### Track 1 — Immediate Physical Verification (<\$1 Cardstock Build & Metrology)
+- **Print & Cut:** Print [`kresling_zero_thickness.svg`](../exports/kresling_zero_thickness.svg)[`kresling_finite_thickness.svg`](../exports/kresling_finite_thickness.svg)[`stent_ift_finite.svg`](../exports/stent_ift_finite.svg)and [`miura_ori_2x2.svg`](../exports/miura_ori_2x2.svg) at **100% scale** on 200–300 gsm cardstock (~0.25–0.35 mm thickness)verifying the `50 mm` scale bar with a ruler.
+- **Score & Assemble:** Score blue dashed creases on the printed exteriorgreen dash-dot creases on the reverse interiorroll cylindrical templatesand bond glue tabs with PVA craft glue.
+- **Measure & Document:** Record deployed vs. collapsed heights ($h_{\mathrm{dep}}h_{\mathrm{col}}$)crimped vs. deployed stent outer diametersand side-by-side photos/videos of zero-thickness jamming vs. finite-thickness snapping. Add a **Tabletop Experimental Validation** subsection + photo grid to [`docs/paper.md`](paper.md) and [`docs/paper.tex`](paper.tex).
+- **Optional 3D-Printed Rigid Comparison:** Slice any of the 9 watertight `.stl` meshes in `exports/` (e.g. `stent_ift_finite.stl` vs. `stent_ift_zero.stl``kresling_finite_collapsed.stl` vs. `kresling_zero_collapsed.stl`) on a desktop FDM/SLA printer.
+
+### Track 2 — Manuscript PDF Compilation & Presentation Assembly
+- **LaTeX PDF:** Compile [`docs/paper.tex`](paper.tex) with `pdflatex` (locally or in Overleaf) and personalize the author/institution block; optionally integrate the new `507`-DOF Verlet & `S=3` 8-branch results ([Figure 5](../exports/figures/fig5_verlet_scaling_and_s3_tower.png)) directly into the main LaTeX manuscript.
+- **Slides & Poster:** Populate a 12-slide deck (Keynote/PowerPoint/Beamer) and/or 48"×36" ISEF tri-fold poster directly from [`docs/presentation_and_qa.md`](presentation_and_qa.md) using the vector `.svg` files in `exports/figures/`.
+
+### Track 3 — GPU Scaling Sweeps via Free Google Colab
+- Upload the local folder to Google Colab (T4/L4 GPU) and run [`notebooks/manifold_chmc_colab.ipynb`](../notebooks/manifold_chmc_colab.ipynb) to push:
+  - Large Miura-ori tessellations (`miura_7x7` = `675` DOFs`miura_8x8` = `867` DOFs) with `run_verlet_chmc_chains` and `n_chains = 32–64`.
+  - **4-story Kresling tower (`S = 4``60` DOFs`2^4 = 16` disconnected topological branches)** with `PT-CHMC (DEOK = 14)` to demonstrate exponential multi-stable discovery up to 16 states!
+
+### Track 4 — Next-Generation Linear Algebra (`1,000–5,000+` DOFs)
+- Even with $O(N)$ Verlet broad-phase contact pruningdense `cho_factor(J @ J.T)` scales as $O(M^3)$ and will become the dominant cost past $M \approx 800$.
+- **Exact Next Upgrade:**
+  1. Replace `jax.jacrev(constraint_fn)` for bar–hinge meshes with an **analytical $O(M)$ sparse edge-incidence operator** (`Jv` and `J^T lam` via `jax.ops.segment_sum` / scatter-add without materializing the dense $M \times D$ matrix).
+  2. Solve $(JJ^\top) y = r$ matrix-free using **Jacobi- or banded-preconditioned Conjugate Gradients** (`jax.scipy.sparse.linalg.cg`) or a custom banded Cholesky factorization (since grid/cylindrical bar–hinge graphs have bandwidth $O(\sqrt{M})$)lowering per-step linear-algebra complexity from $O(M^3)$ to $O(M^{1.5})\text{–}O(M^2)$!
+
+### Track 5 — Richer Constitutive Mechanics & Realistic Materials
+- **Dry Coulomb Panel Friction:** Add smooth IPC dissipative friction potentials (Li et al.2020 Sec. 6) for quasi-static loading/unloading hysteresis curves.
+- **Crease Plasticity & Fatigue:** Model permanent crease rest-angle drift in cardstock/polymers under cyclic snapping.
+- **Shape-Memory Alloy (NiTi / Nitinol) Stents:** Couple hinge rest angles $\phi_h^0(T)$ to body temperature $T$ (`20°C → 37°C`) so `manifold-chmc` directly inverse-designs thermally self-deploying biomedical stents with guaranteed arterial wall force and zero crimping self-intersection.
+
+### Track 6 — Multi-Story Metamaterial LogicWaveguides & Multi-Ring Stents
+- **Programmable Multi-Story Kresling Mechanical Memory:** Extend `optimize_kresling_free_energy` and `optimize_kresling_thickness_ift` to `S = 23` towers with per-story rest angles $\theta = (\theta^{(1)}\dots\theta^{(S)})$ to engineer **sequential snapping order** (`DDD → CDD → CCD → CCC` at prescribed critical loads) for mechanical logic gates and shock-absorbing metamaterials.
+- **Multi-Ring `n_axial = 23` Waterbomb Stents:** Extend `optimize_stent_thickness_ift` to multi-ring stents with non-uniform axial crimping profiles (e.g.flared vessel anchoring ends).
+
+### Track 7 — Optional Archival / Release Checklist (Only When User Decides)
+- Set explicit git identity (`git config user.name` / `user.email`) if publishing later.
+- Add an open-source license (`MIT` or `Apache-2.0`)verify clean install inside a fresh venv (`pip install -e ".[full]"`)and optionally add a CI workflow running `pytest` on every commit.

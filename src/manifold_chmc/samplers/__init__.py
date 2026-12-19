@@ -12,6 +12,7 @@ from .baselines import (
 from .rattle_chmc import (
     CHMCStats,
     ParallelTemperingStats,
+    VerletCHMCStats,
     chmc_step,
     count_round_trips,
     make_beta_ladder,
@@ -22,11 +23,13 @@ from .rattle_chmc import (
     run_chmc_chains,
     run_parallel_tempering_chmc,
     run_random_walk_mcmc,
+    run_verlet_chmc_chains,
 )
 
 __all__ = [
     "CHMCStats",
     "ParallelTemperingStats",
+    "VerletCHMCStats",
     "RandomWalkStats",
     "OptimizationStats",
     "make_beta_ladder",
@@ -38,6 +41,7 @@ __all__ = [
     "replica_exchange_sweep",
     "count_round_trips",
     "run_chmc_chains",
+    "run_verlet_chmc_chains",
     "run_parallel_tempering_chmc",
     "run_random_walk_mcmc",
     "run_random_walk_baseline",

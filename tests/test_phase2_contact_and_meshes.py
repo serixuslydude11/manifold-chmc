@@ -38,11 +38,13 @@ from manifold_chmc.geometry import (
     make_miura_ori_tessellation,
 )
 from manifold_chmc.physics import (
+    build_broadphase_contact_pairs,
     build_contact_pairs,
     dihedral_angles,
     edge_edge_contact_energy,
     edge_edge_distance_sq,
     edge_edge_mollifier,
+    filter_broadphase_pairs,
     hinge_energy,
     ipc_contact_energy,
     ipc_log_barrier,
@@ -50,9 +52,15 @@ from manifold_chmc.physics import (
     pairwise_contact_energy,
     point_triangle_distance_sq,
     total_elastic_energy,
+    verlet_skin_max_displacement,
     vertex_face_contact_energy,
 )
-from manifold_chmc.samplers import project_momentum, rattle_step, rattle_trajectory
+from manifold_chmc.samplers import (
+    project_momentum,
+    rattle_step,
+    rattle_trajectory,
+    run_verlet_chmc_chains,
+)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -641,3 +649,65 @@ def test_rattle_reversibility_and_repulsion_with_active_ipc_contact():
         f"[PHASE 2 RATTLE] miura_1x2 ({q12.size} DOFs, {len(c12(q12))} constraints, min_sv={float(jnp.min(svals)):.3f}): "
         f"max|c|={c12_res:.2e}, max|Jp|={t12_res:.2e}, pos_err={p12_err:.2e}, mom_err={m12_err:.2e}"
     )
+
+
+def test_spatial_hash_broadphase_exactness_and_verlet_chmc():
+    # 1. Zero-false-negative spatial hash broad-phase vs exact brute-force AABB filtering
+    rng = np.random.default_rng(123)
+    for name, mesh in [
+        ("miura_2x2", make_miura_ori_tessellation(2, 2, fold_angle_deg=35.0)),
+        ("kresling_s2", make_kresling_tower(2, 4, story_height=1.2, twist_deg=25.0)),
+        ("stent_wb", make_cylindrical_stent(4, 1, deployment_angle_deg=35.0, branch="waterbomb")),
+    ]:
+        all_p = build_contact_pairs(mesh, mollifier_factor=1e-3)
+        # Test both single state and multi-state batch bounding envelope
+        batch_q = mesh.vertices[None, :, :] + rng.normal(0.0, 0.02, size=(4,) + mesh.vertices.shape)
+        for q_in in (mesh.vertices, batch_q):
+            ref = filter_broadphase_pairs(q_in, all_p, cutoff=0.45)
+            sh = build_broadphase_contact_pairs(mesh, q=q_in, cutoff=0.45, mollifier_factor=1e-3)
+            assert {tuple(x) for x in np.asarray(ref.vf_pairs)} == {tuple(x) for x in np.asarray(sh.vf_pairs)}, name
+            assert {tuple(x) for x in np.asarray(ref.ee_pairs)} == {tuple(x) for x in np.asarray(sh.ee_pairs)}, name
+
+        # Exact energy and reverse-mode gradient equality for d_hat = 0.25 (< cutoff 0.45)
+        q_pert = jnp.asarray(mesh.vertices + rng.uniform(-0.04, 0.04, size=mesh.vertices.shape), dtype=jnp.float64)
+        disp = verlet_skin_max_displacement(q_pert, mesh.vertices)
+        assert 2.0 * disp < 0.20  # guarantees triangle-inequality safety for skin = 0.20
+        sh0 = build_broadphase_contact_pairs(mesh, q=mesh.vertices, cutoff=0.45, mollifier_factor=1e-3)
+        u_all, g_all = jax.value_and_grad(lambda x: ipc_contact_energy(x, all_p, 0.25, 100.0))(q_pert)
+        u_sh, g_sh = jax.value_and_grad(lambda x: ipc_contact_energy(x, sh0, 0.25, 100.0))(q_pert)
+        assert float(jnp.abs(u_all - u_sh)) < 1e-13
+        assert float(jnp.max(jnp.abs(g_all - g_sh))) < 1e-12
+
+    # 2. Exact Verlet-skin RATTLE-CHMC including automatic skin-widening replay on tight initial skin
+    m11 = make_miura_ori_cell(fold_angle_deg=35.0, k_bar=0.0, k_crease=2.0, k_facet=40.0)
+    q0 = jnp.asarray(m11.vertices.reshape(-1), dtype=jnp.float64)
+    q_ref = jnp.asarray(m11.vertices, dtype=jnp.float64)
+    bars = jnp.asarray(m11.bars, dtype=jnp.int32)
+    rl = jnp.asarray(m11.bar_rest_lengths, dtype=jnp.float64)
+    hinges = jnp.asarray(m11.hinges, dtype=jnp.int32)
+    ra = jnp.asarray(m11.hinge_rest_angles, dtype=jnp.float64)
+    kh = jnp.asarray(m11.hinge_stiffness, dtype=jnp.float64)
+
+    def c11(qf):
+        q = qf.reshape((9, 3))
+        diff = q[bars[:, 1]] - q[bars[:, 0]]
+        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - rl * rl)
+        gauge = jnp.array([
+            q[4, 0] - q_ref[4, 0], q[4, 1] - q_ref[4, 1], q[4, 2] - q_ref[4, 2],
+            q[5, 1] - q_ref[5, 1], q[5, 2] - q_ref[5, 2], q[7, 2] - q_ref[7, 2],
+        ], dtype=qf.dtype)
+        return jnp.concatenate([bar_c, gauge], axis=0)
+
+    def el11(qf):
+        return hinge_energy(qf.reshape((9, 3)), hinges, ra, kh)
+
+    v_res = run_verlet_chmc_chains(
+        q0, m11, el11, c11, jax.random.PRNGKey(0),
+        thickness=0.25, kappa=200.0, skin=0.05, chunk_size=15,
+        n_samples=30, n_chains=4, step_size=0.04, n_leapfrog=4,
+    )
+    assert v_res.samples.shape == (4, 30, 27)
+    assert float(v_res.accept_rate) > 0.7
+    assert float(v_res.max_constraint_residual) < 1e-6
+    assert float(v_res.max_tangent_residual) < 1e-6
+    assert v_res.n_replays >= 1 and v_res.skin > 0.05

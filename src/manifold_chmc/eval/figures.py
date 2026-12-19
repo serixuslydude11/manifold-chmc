@@ -570,22 +570,127 @@ def plot_fig4_crease_patterns(
     return _save_fig(fig, Path(out_dir) / "fig4_crease_patterns")
 
 
+def plot_fig5_verlet_and_s3(
+    phase4_json: str | Path,
+    verlet_json: str | Path,
+    s3_json: str | Path,
+    out_dir: str | Path,
+) -> Tuple[Path, Path]:
+    """Figure 5: (A) Verlet + chord-Newton scaling to 507 DOFs; (B) 3-story 8-branch discovery."""
+    _apply_pub_style()
+    p4 = json.loads(Path(phase4_json).read_text(encoding="utf-8"))
+    vj = json.loads(Path(verlet_json).read_text(encoding="utf-8"))
+    s3 = json.loads(Path(s3_json).read_text(encoding="utf-8"))
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.6))
+
+    # Panel A: Wall time vs DOFs (dense all-pairs vs exact Verlet + chord-Newton)
+    dense_rows = sorted(
+        [r for r in p4["scaling"] if r["method"] == "RATTLE-CHMC" and r["n_dofs"] >= 75],
+        key=lambda r: r["n_dofs"],
+    )
+    verlet_rows = sorted(vj["verlet_scaling"], key=lambda r: r["n_dofs"])
+
+    d_dofs = [r["n_dofs"] for r in dense_rows]
+    d_time = [r["wall_time_s"] for r in dense_rows]
+    v_dofs = [r["n_dofs"] for r in verlet_rows]
+    v_time = [r["wall_time_incl_jit_s"] for r in verlet_rows]
+
+    ax1.plot(d_dofs, d_time, "s--", color=C_VERMILION, lw=2.0, ms=6.5, label="Baseline RATTLE-CHMC (all-pairs, excl. JIT)")
+    ax1.plot(v_dofs, v_time, "o-", color=C_BLUE, lw=2.3, ms=7.0, label="Verlet + FSAL-Cholesky Chord-RATTLE (incl. JIT)")
+
+    for r in verlet_rows:
+        y_off = -24 if r["n_dofs"] == 363 else 10
+        x_off = 12 if r["n_dofs"] == 363 else 0
+        ax1.annotate(
+            f"{r['wall_time_incl_jit_s']:.1f}s\n({r['pair_reduction_factor']:.1f}× prune)",
+            xy=(r["n_dofs"], r["wall_time_incl_jit_s"]),
+            xytext=(x_off, y_off),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7.6,
+            color=C_BLUE,
+            fontweight="bold",
+        )
+
+    ax1.annotate(
+        "4.9× faster at 243 DOFs;\n507 DOFs (149k pairs) still\n1.68× faster than old 243 DOFs!\n(max|c|≤5.2e-10, 0 hits)",
+        xy=(243, 21.18),
+        xytext=(288, 76.0),
+        fontsize=7.8,
+        color=C_DARK,
+        arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
+        bbox={"boxstyle": "round,pad=0.28", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.95},
+    )
+    ax1.set_xlabel("Ambient Dimension (DOFs)")
+    ax1.set_ylabel("Wall-Clock Runtime (seconds, 8 chains × 120 steps)")
+    ax1.set_xlim(55, 545)
+    ax1.set_ylim(0, 130)
+    ax1.set_title("(A) Exact Verlet Broad-Phase + Chord-SHAKE Scaling (75→507 DOFs)")
+    ax1.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=7.6)
+
+    # Panel B: 3-story Kresling tower (48 DOFs, 2^3 = 8 branches) cold occupancy
+    pt_s3 = next(r for r in s3["branches_s3"] if r["method"] == "PT-CHMC (DEO)")
+    branch_names = ["DDD", "DDC", "DCD", "DCC", "CDD", "CDC", "CCD", "CCC"]
+    counts = [pt_s3["branch_counts"][str(i)] for i in range(8)]
+    total = sum(counts)
+    colors_8 = [C_BLUE, C_SKY, C_GREEN, C_ORANGE, C_PURPLE, C_VERMILION, "#0072B2", "#009E73"]
+
+    bars = ax2.bar(branch_names, counts, width=0.62, color=colors_8, edgecolor=C_DARK, lw=0.75)
+    for bar, c in zip(bars, counts):
+        ax2.text(
+            bar.get_x() + bar.get_width() / 2,
+            c + 14,
+            f"{c}",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+        )
+
+    ax2.annotate(
+        f"PT-CHMC (DEO, K=10): 8/8 (100%)\nAll 4 baselines: 1/8 (12.5%, trapped at DDD)\n"
+        f"{pt_s3['round_trips']} round trips · swap 52–57% · |c|=1.0e-11 · 0 hits",
+        xy=(0.98, 0.96),
+        xycoords="axes fraction",
+        ha="right",
+        va="top",
+        fontsize=7.6,
+        color=C_DARK,
+        bbox={"boxstyle": "round,pad=0.30", "fc": "#FFF7EC", "ec": C_ORANGE, "alpha": 0.96},
+    )
+    ax2.set_xlabel("Topological Multi-Stable Branch (3-Story Kresling, 48 DOFs)")
+    ax2.set_ylabel(f"Cold-Replica Samples (total = {total})")
+    ax2.set_ylim(0, max(counts) * 1.28)
+    ax2.set_title("(B) 3-Story Kresling 8-Branch Discovery (8/8 vs. 1/8 Baselines)")
+
+    fig.tight_layout(w_pad=2.0)
+    return _save_fig(fig, Path(out_dir) / "fig5_verlet_scaling_and_s3_tower")
+
+
 def generate_all_figures(
     phase4_json: str | Path = "docs/phase4_benchmarks.json",
     penalty_json: str | Path = "docs/penalty_sweep.json",
     phase5_json: str | Path = "exports/phase5_results.json",
     stent_json: str | Path = "exports/stent_design_results.json",
+    verlet_json: str | Path = "docs/high_dof_verlet_scaling.json",
+    s3_json: str | Path = "docs/kresling_s3_branches.json",
     out_dir: str | Path = "exports/figures",
 ) -> Dict[str, Tuple[Path, Path]]:
-    """Generate all 4 publication-grade static figures (.png 300 DPI + vector .svg)."""
+    """Generate all publication-grade static figures (.png 300 DPI + vector .svg)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    return {
+    figs = {
         "fig1_scaling_and_penalty_collapse": plot_fig1_scaling_and_penalty(phase4_json, penalty_json, out),
         "fig2_branch_discovery": plot_fig2_branch_discovery(phase4_json, out),
         "fig3_inverse_design_thickness": plot_fig3_inverse_design(phase5_json, stent_json, out),
         "fig4_crease_patterns": plot_fig4_crease_patterns(phase5_json, stent_json, out),
     }
+    if Path(verlet_json).exists() and Path(s3_json).exists():
+        figs["fig5_verlet_scaling_and_s3_tower"] = plot_fig5_verlet_and_s3(
+            phase4_json, verlet_json, s3_json, out
+        )
+    return figs
 
 
 if __name__ == "__main__":

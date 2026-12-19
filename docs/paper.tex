@@ -49,9 +49,9 @@ Our engine \texttt{manifold-chmc} resolves all three challenges in end-to-end di
 Following the \texttt{N5B8} bar--hinge model~\cite{liu2017}, an oriented triangle mesh $(V,F)$ with bars $\mathcal{E}$ and interior hinges $\mathcal{H}=\{(i,j,k,l)\}$ carries elastic energy
 \begin{equation}
   U_{\mathrm{el}}(q) = \frac{1}{2}\sum_{e=(u,v)\in\mathcal{E}} k_e\big(\|q_v - q_u\|_2 - L_e^0\big)^2
-  + \sum_{h\in\mathcal{H}} k_h\big(1 - \cos(\phi_h(q) - \phi_h^0)\big),
+  + \frac{1}{2}\sum_{h\in\mathcal{H}} k_h\big(\operatorname{wrap}(\phi_h(q) - \phi_h^0)\big)^2,
 \end{equation}
-where $\phi_h = \operatorname{atan2}(\langle m\times n, \hat{b}\rangle, \langle m, n\rangle)$ is safeguarded via a double-\texttt{where} predicate $x^2+y^2 > 10^{-48}$ against degenerate-triangle \texttt{NaN} gradients.
+where $\operatorname{wrap}(\delta)=\operatorname{atan2}(\sin\delta,\cos\delta)$ removes branch-cut jumps and $\phi_h = \operatorname{atan2}(\langle m\times n, \hat{b}\rangle, \langle m, n\rangle)$ is safeguarded via a double-\texttt{where} predicate $x^2+y^2 > 10^{-48}$ against degenerate-triangle \texttt{NaN} gradients.
 
 Non-adjacent vertex--face pairs $\mathcal{P}_{\mathrm{VF}}$ and edge--edge pairs $\mathcal{P}_{\mathrm{EE}}$ interact through the $C^2$ IPC log-barrier~\cite{li2020}:
 \begin{equation}
@@ -152,9 +152,16 @@ Figure~\ref{fig:inverse} summarizes all three inverse-design experiments:
   \item \textbf{60-DOF Waterbomb Stent IFT Crimping:} Under $44$ rigid bar + $6$ Eckart gauge constraints ($M=50$, $408$ VF + $782$ EE pairs), zero-thickness crimping crushes panels straight through the stent axis to $d_{\min}=0.0000$ ($\phi_v=+151.9^\circ$). Finite-thickness IPC+IFT ($\hat{d}=0.25, \kappa=500$) reduces $R_{\max}$ from $1.3927$ to $1.1164$ ($R_{\mathrm{in}}: 0.8112 \to 0.1755$, $35.75\%$ cross-sectional area compaction) while arresting cleanly at $d_{\min}=0.2462$ ($\phi_v=-165.7^\circ$, $\|c\|_\infty \le 4.92\times 10^{-14}$).
 \end{itemize}
 
-\section{Limitations \& Fabrication Protocol}
+\section{High-DOF Verlet Acceleration, 3-Story Scaling \& Fabrication Protocol}
 \label{sec:fab}
-On CPU, dense $O(M^3)$ Gram solves ($M=214$) and all-pairs $O(F^2)$ IPC evaluations ($30{,}601$ pairs) increase 243-DOF \texttt{RATTLE-CHMC} runtime to $103.6\text{ s}$; sparse/banded Cholesky solvers and GPU spatial hashing are direct extensions for $1{,}000+$ DOF sheets.
+Combining FSAL-Cholesky $O(M^2)$ chord-Newton \texttt{SHAKE} with exact $O(N)$ 3D spatial-hash Verlet broad-phase IPC culling (verified via intermediate-step triangle-inequality excursion tracking and deterministic chunk replay) accelerates $243$-DOF \texttt{RATTLE-CHMC} by $4.9\times$ ($103.6\text{ s} \to 21.2\text{ s}$, including JIT) and scales smoothly to \texttt{miura\_6x6} ($507$ DOFs, $462$ constraints, $149{,}461$ contact pairs pruned $6.6\times$) in $61.5\text{ s}$ on CPU with $\max\|c\|_\infty = 5.23\times 10^{-11}$, acceptance $95.3\%$, and zero collisions (Figure~\ref{fig:verlet}A). On a 3-story Kresling tower ($48$ DOFs, $2^3=8$ disconnected states), \texttt{PT-CHMC (DEO, $K=10$)} discovers all $8/8$ ($100\%$) branches ($66$ round trips, swap rates $52\text{--}57\%$, $\max\|c\|_\infty=1.0\times 10^{-11}$, zero collisions) while every baseline remains trapped at $1/8$ ($12.5\%$; Figure~\ref{fig:verlet}B). Beyond $M \approx 800$, sparse/banded Cholesky or matrix-free conjugate gradients for $JJ^\top$ and dry panel friction remain natural extensions.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../exports/figures/fig5_verlet_scaling_and_s3_tower.png}
+  \caption{(A) Exact Verlet broad-phase + FSAL-Cholesky chord-Newton \texttt{RATTLE} scaling from $75$ to $507$ DOFs ($4.9\times$ faster at $243$ DOFs; $507$ DOFs with $149{,}461$ pairs in $61.5\text{ s}$, $\max\|c\|_\infty = 5.23\times 10^{-11}$, zero collisions). (B) 3-story Kresling tower ($48$ DOFs, $8$ branches): \texttt{PT-CHMC (DEO)} discovers $8/8$ ($100\%$) states versus $1/8$ ($12.5\%$) for all four baselines.}
+  \label{fig:verlet}
+\end{figure*}
 
 Figure~\ref{fig:patterns} shows the exact isometrically unfolded cardstock patterns (edge distortion $\le 1.3\times 10^{-15}$) exported to \texttt{exports/*.svg} alongside 9 verified watertight \texttt{.stl} meshes. Printing at $100\%$ scale on 200--300\,gsm cardstock ($<\$1$), scoring dashed blue mountain creases on the outer face and dash-dot green valley creases on the inner face, and bonding the cylindrical glue tab enables direct tabletop verification: \texttt{kresling\_zero\_thickness.svg} exhibits an inverted all-mountain fold pattern that jams under axial compression, whereas \texttt{kresling\_finite\_thickness.svg} snaps cleanly between both equilibria and \texttt{stent\_ift\_finite.svg} crimps radially until cardstock wall-thickness arrest.
 

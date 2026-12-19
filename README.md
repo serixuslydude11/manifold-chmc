@@ -6,7 +6,7 @@ A \$0-budgetpure-math/simulation engine in **JAX** (`float64`) combining differe
 
 ## Quick Start
 ```bash
-# Run the full 31-test verification suite (Phases 0-5 + extensions)
+# Run the full 32-test verification suite (Phases 0-5 + Verlet + stent + figures)
 .venv/bin/pytest -v -s
 
 # Run Phase 4 scaling (12 -> 243 DOFs) & multi-stable branch-coverage benchmarks
@@ -31,9 +31,12 @@ PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.figures --out-dir expor
 | `kresling_s1_n4` | 24 | `RATTLE-CHMC` / `RW-MCMC` / `Adam` / `L-BFGS-B` | 1/2 | 50.0% | `6.66e-16`–`2.22e-02` | `3.71e-12` / N/A | `0.5868`–`0.6488` | 0 | N/A |
 | `kresling_s2_n4` | 36 | **`PT-CHMC (DEO)`** | **4/4** | **100.0%** | `1.11e-15` | `6.56e-12` | `0.0720` | **0** | 90 |
 | `kresling_s2_n4` | 36 | `RATTLE-CHMC` / `RW-MCMC` / `Adam` / `L-BFGS-B` | 1/4 | 25.0% | `8.88e-16`–`2.28e-02` | `5.79e-12` / N/A | `0.5618`–`0.6487` | 0 | N/A |
+| `kresling_s3_n4` | 48 | **`PT-CHMC (DEO)`** | **8/8** | **100.0%** | `1.00e-11` | `7.37e-12` | `0.0646` | **0** | 66 |
+| `kresling_s3_n4` | 48 | `RATTLE-CHMC` / `RW-MCMC` / `Adam` / `L-BFGS-B` | 1/8 | 12.5% | `9.99e-12`–`2.72e-02` | `6.14e-12` / N/A | `0.5711`–`0.6487` | 0 | N/A |
 
-### 2. Constraint FidelityScaling (`12 -> 243` DOFs) & Penalty-Matched `RW-MCMC` Collapse
-- `RATTLE-CHMC` preserves `max|c(q)|` between `2.22e-16` (`12` DOFs) and `1.78e-15` (`243` DOFs`214` constraints`30,601` VF/EE pairs) with `acc = 0.919–1.000` and `0` self-intersections (`~10¹³×` tighter than tuned `RW-MCMC`'s `2.6e-2`–`3.9e-2`).
+### 2. Constraint FidelityHigh-DOF Verlet Scaling (`12 -> 507` DOFs) & Penalty Collapse
+- **Baseline Scaling (`12 -> 243` DOFs):** `RATTLE-CHMC` preserves `max|c(q)|` between `2.22e-16` and `1.78e-15` (`acc = 0.919–1.000``0` self-intersections`~10¹³×` tighter than tuned `RW-MCMC`).
+- **Exact Verlet Broad-Phase + FSAL-Cholesky Chord-Newton `RATTLE` (`243 -> 507` DOFs):** Cuts `243`-DOF runtime **`4.9×`** (`103.63s → 21.18s`incl. JIT) and scales cleanly to **`miura_6x6` (`507` DOFs`462` constraints`149,461` contact pairs pruned `6.6×`)** in **`61.54s`** on CPU (`acc = 0.953``max|c| = 5.23e-11``0` collisions) with mathematically guaranteed triangle-inequality replay exactness.
 - **Penalty-matched collapse (`miura_1x1`27 DOFs`k_pen = 1e4 -> 1e10`):** Raising `k_pen` forces tuned `RW-MCMC` exploration spread `std(z)` down strictly as $O(k_{\mathrm{pen}}^{-1/2})$ from `0.00821` → `0.0000083` (**21,454× smaller** than `RATTLE-CHMC`'s `0.17802`frozen at `q0`)while still remaining **`3.6 × 10⁶×` looser** off-manifold (`3.57e-5` vs. `1.00e-11`).
 - After FSAL + Cholesky + early-exit SHAKE optimizationsthe Phase 0/1 `Miura-ori` spike achieves `acc = 0.912``ESS = 254.7``ESS/s = 159.8` vs. ambient `RW-MCMC`'s `ESS = 33.7``ESS/s = 47.8`.
 
@@ -57,14 +60,18 @@ manifold-chmc/
 ├── docs/
 │   ├── PROJECT_SPEC.md             # Full research specification
 │   ├── lab_log.md                  # Chronological lab notebook (exact measured runs)
+│   ├── complete_guide.md           # Exhaustive folder-wide monograph & future tasks guide
+│   ├── presentation_and_qa.md      # 12-slide deck blueprintposter layout & 15 judge Q&A answers
 │   ├── paper.md                    # Complete technical manuscript (Markdown)
 │   ├── paper.tex                   # Publication-ready two-column LaTeX paper
 │   ├── phase4_benchmarks.json      # Archived Phase 4 scaling & branch data
-│   └── penalty_sweep.json          # Archived penalty-matched RW-MCMC collapse data
+│   ├── penalty_sweep.json          # Archived penalty-matched RW-MCMC collapse data
+│   ├── high_dof_verlet_scaling.json# Archived 243 -> 507 DOF exact Verlet scaling data
+│   └── kresling_s3_branches.json   # Archived 3-story (48 DOFs8 branches) branch coverage data
 ├── notebooks/
 │   └── manifold_chmc_colab.ipynb   # Ready-to-run Colab GPU / local interactive notebook
 ├── exports/                        # Printable .svgwatertight .stlPlotly .html & JSON results
-│   └── figures/                    # 4 publication-grade 300 DPI PNG + vector SVG figures
+│   └── figures/                    # 5 publication-grade 300 DPI PNG + vector SVG figures
 ├── src/manifold_chmc/
 │   ├── geometry/
 │   │   ├── mesh.py                 # Miura-ori tessellationsKresling towerscylindrical stents
@@ -81,5 +88,5 @@ manifold-chmc/
 │       ├── benchmarks.py           # ESS/R-hatcollision checksscalingbranch & penalty suites
 │       ├── visualize.py            # Interactive Plotly 3D mesh viewers & folding animations
 │       └── figures.py              # Publication matplotlib 300 DPI PNG & vector SVG generator
-└── tests/                          # 31 verification tests across Phases 0-5 & extensions
+└── tests/                          # 32 verification tests across Phases 0-5 & extensions
 ```

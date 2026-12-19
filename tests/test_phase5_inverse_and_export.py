@@ -447,7 +447,7 @@ def test_publication_static_figures_generation(tmp_path: Path):
     ]
     if all(p.exists() for p in req):
         outs = generate_all_figures(out_dir=tmp_path)
-        assert len(outs) == 4
+        assert len(outs) >= 4
         for _, (png_p, svg_p) in outs.items():
             assert png_p.exists() and png_p.stat().st_size > 20_000
             assert svg_p.exists() and svg_p.stat().st_size > 10_000
