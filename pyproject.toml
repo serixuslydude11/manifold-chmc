@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manifold-chmc"
+version = "0.1.0"
+description = "JAX Differentiable Bar-Joint Mechanics & Symplectic RATTLE Constrained HMC Configuration-Space Solver"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "jax>=0.4.28",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pytest>=8.0",
+]
+
+[project.optional-dependencies]
+full = [
+    "optax>=0.2.2",
+    "plotly>=5.20",
+    "trimesh>=4.3",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-v"

@@ -1,0 +1,453 @@
+"""Phase 5 Verification: Inverse Design (IFT & Free-Energy Gradients), SVG/STL Export & 3D Plots.
+
+Verifies:
+1. Exact Implicit Function Theorem (IFT) constrained equilibrium solver, implicit Jacobian
+   dq*/dtheta, and adjoint gradient dL(q*(theta), theta)/dtheta against central finite
+   differences on both a parameterized ellipse (theta in both U and c) and a 24-DOF
+   constrained Kresling origami cell with active VF/EE IPC contact.
+2. Exact thermodynamic free-energy gradients grad_theta F_k = E_k[grad_theta U_theta(q)]
+   and bounded KL basin-occupancy gradients against exact SciPy quadrature on S^1.
+3. End-to-end optax inverse design:
+   - Free-energy occupancy programming on a bistable Kresling cell via PT-CHMC (no
+     differentiation through discrete MH accept/reject steps).
+   - Zero-thickness vs. finite-thickness IPC+IFT comparison showing the zero-thickness
+     baseline collapses into panel jamming while the finite-thickness design preserves
+     clean physical clearance and bistable snapping.
+4. Isometric 2D unfolding (< 1e-12 length error), printable SVG cut-fold patterns (valid XML,
+   cylindrical seam cuts & glue tabs), watertight solid STL meshes (trimesh verified),
+   and interactive Plotly 3D animations across Miura-ori, Kresling, and cylindrical stents.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from scipy.integrate import quad
+import trimesh
+
+from manifold_chmc.design import (
+    basin_kl_gradient,
+    free_energy_diff_gradient,
+    free_energy_gradient,
+    implicit_equilibrium_grad,
+    implicit_equilibrium_jacobian,
+    optimize_kresling_free_energy,
+    optimize_kresling_thickness_ift,
+    optimize_stent_thickness_ift,
+    solve_constrained_equilibrium,
+)
+from manifold_chmc.eval import (
+    generate_all_figures,
+    plot_benchmark_summary,
+    plot_folding_animation_3d,
+    plot_origami_mesh_3d,
+)
+from manifold_chmc.geometry import (
+    export_stl_mesh,
+    export_svg_pattern,
+    kresling_dual_state,
+    make_cylindrical_stent,
+    make_kresling_cell,
+    make_kresling_tower,
+    make_miura_ori_tessellation,
+)
+from manifold_chmc.physics import (
+    bar_energy,
+    build_contact_pairs,
+    dihedral_angles,
+    hinge_energy,
+    ipc_contact_energy,
+)
+from manifold_chmc.samplers import make_beta_ladder, run_parallel_tempering_chmc
+
+jax.config.update("jax_enable_x64", True)
+
+
+def test_ift_equilibrium_and_adjoint_grad_vs_finite_diff():
+    # 1. Parameterized ellipse: theta = (a, b, tx, ty) enters BOTH constraint c(q, theta) and U(q, theta)
+    def ell_c(q, th):
+        return jnp.array([0.5 * ((q[0] / th[0]) ** 2 + (q[1] / th[1]) ** 2 - 1.0)], dtype=q.dtype)
+
+    def ell_u(q, th):
+        return 0.5 * ((q[0] - th[2]) ** 2 + (q[1] - th[3]) ** 2)
+
+    def ell_loss(q, th):
+        return q[0] ** 3 + 0.4 * q[1] * th[2] + 0.2 * jnp.sum(th * th)
+
+    th0 = jnp.array([1.8, 0.9, 2.4, 1.3], dtype=jnp.float64)
+    q_init = jnp.array([1.2, 0.7], dtype=jnp.float64)
+    eq = solve_constrained_equilibrium(q_init, th0, ell_u, ell_c)
+    assert eq.converged
+    assert eq.stationarity_residual < 1e-11
+    assert eq.constraint_residual < 1e-12
+    assert eq.min_reduced_hessian_eig > 0.0
+
+    jac_ift = np.asarray(implicit_equilibrium_jacobian(eq.q_star, eq.lam_star, th0, ell_u, ell_c))
+    grad_ift = np.asarray(implicit_equilibrium_grad(eq.q_star, eq.lam_star, th0, ell_u, ell_c, ell_loss))
+
+    eps = 1e-6
+    jac_fd = np.zeros_like(jac_ift)
+    grad_fd = np.zeros_like(grad_ift)
+    for j in range(4):
+        e = np.zeros(4, dtype=np.float64)
+        e[j] = eps
+        ep = solve_constrained_equilibrium(eq.q_star, th0 + e, ell_u, ell_c)
+        em = solve_constrained_equilibrium(eq.q_star, th0 - e, ell_u, ell_c)
+        assert ep.converged and em.converged
+        jac_fd[:, j] = (np.asarray(ep.q_star) - np.asarray(em.q_star)) / (2.0 * eps)
+        lp = float(ell_loss(ep.q_star, th0 + e))
+        lm = float(ell_loss(em.q_star, th0 - e))
+        grad_fd[j] = (lp - lm) / (2.0 * eps)
+
+    np.testing.assert_allclose(jac_ift, jac_fd, rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(grad_ift, grad_fd, rtol=1e-6, atol=1e-7)
+
+    # 2. 24-DOF constrained Kresling cell with theta in constraint (vertical length),
+    #    elastic diagonal length, crease rest angle, and active VF/EE IPC contact
+    n = 4
+    h_dep, tw_dep = 1.55, 20.0
+    h_col, tw_col = kresling_dual_state(n, 1.0, h_dep, tw_dep)
+    m_dep = make_kresling_cell(n, 1.0, h_dep, tw_dep)
+    m_col = make_kresling_cell(n, 1.0, h_col, tw_col)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    top_b, top_l, vert_b, vert_l, diag_b, diag_l = [], [], [], [], [], []
+    for (u, v), l0 in zip(m_dep.bars, m_dep.bar_rest_lengths):
+        u, v = int(u), int(v)
+        if u < n and v < n:
+            continue
+        if u >= n and v >= n:
+            top_b.append((u, v)); top_l.append(float(l0))
+        elif v - u == n:
+            vert_b.append((u, v)); vert_l.append(float(l0))
+        else:
+            diag_b.append((u, v)); diag_l.append(float(l0))
+
+    top_bj, top_lj = jnp.array(top_b, dtype=jnp.int32), jnp.array(top_l)
+    vert_bj, vert_lj = jnp.array(vert_b, dtype=jnp.int32), jnp.array(vert_l)
+    diag_bj, diag_lj = jnp.array(diag_b, dtype=jnp.int32), jnp.array(diag_l)
+    bot_ref = jnp.asarray(m_dep.vertices[:n])
+    chords = jnp.array([[n, n + 2], [n + 1, n + 3]], dtype=jnp.int32)
+    hinges = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    phi0 = dihedral_angles(jnp.asarray(m_dep.vertices), hinges)
+
+    def kres_c(q_flat, th):
+        q = q_flat.reshape((8, 3))
+        pin = (q[:4] - bot_ref).reshape(-1)
+        dt = q[top_bj[:, 1]] - q[top_bj[:, 0]]
+        dv = q[vert_bj[:, 1]] - q[vert_bj[:, 0]]
+        lv = vert_lj + th[0]
+        return jnp.concatenate(
+            [pin, 0.5 * (jnp.sum(dt * dt, axis=-1) - top_lj**2), 0.5 * (jnp.sum(dv * dv, axis=-1) - lv**2)]
+        )
+
+    # Use thickness = 0.25 > min_d_col (0.16) so IPC VF/EE barrier is actively differentiated inside IFT
+    def kres_u(q_flat, th):
+        q = q_flat.reshape((8, 3))
+        return (
+            bar_energy(q, diag_bj, diag_lj + th[1], jnp.full((4,), 1000.0))
+            + bar_energy(q, chords, jnp.array([2.0, 2.0]), jnp.array([200.0, 200.0]))
+            + hinge_energy(q, hinges, phi0 + th[2], jnp.full((len(m_dep.hinges),), 1.0))
+            + ipc_contact_energy(q, pairs, thickness=0.25, kappa=100.0)
+        )
+
+    def kres_loss(q_flat, th):
+        q = q_flat.reshape((8, 3))
+        return jnp.mean(q[4:, 2]) + 0.1 * kres_u(q_flat, th) + 0.3 * jnp.sum(th * th)
+
+    th_k = jnp.array([0.02, -0.01, 0.15], dtype=jnp.float64)
+    eq_k = solve_constrained_equilibrium(jnp.asarray(m_col.vertices.reshape(-1)), th_k, kres_u, kres_c)
+    assert eq_k.converged and eq_k.stationarity_residual < 1e-9 and eq_k.constraint_residual < 1e-11
+    assert float(ipc_contact_energy(eq_k.q_star.reshape((8, 3)), pairs, thickness=0.25, kappa=100.0)) > 0.0
+
+    g_ift = np.asarray(implicit_equilibrium_grad(eq_k.q_star, eq_k.lam_star, th_k, kres_u, kres_c, kres_loss))
+    eps_k = 1e-5
+    g_fd = np.zeros(3, dtype=np.float64)
+    for j in range(3):
+        e = np.zeros(3, dtype=np.float64)
+        e[j] = eps_k
+        ep = solve_constrained_equilibrium(eq_k.q_star, th_k + e, kres_u, kres_c)
+        em = solve_constrained_equilibrium(eq_k.q_star, th_k - e, kres_u, kres_c)
+        assert ep.converged and em.converged
+        g_fd[j] = (float(kres_loss(ep.q_star, th_k + e)) - float(kres_loss(em.q_star, th_k - e))) / (2.0 * eps_k)
+
+    max_err = float(np.max(np.abs(g_ift - g_fd)))
+    print(f"\n[PHASE 5 IFT] 24-DOF Kresling (active IPC) IFT vs FD: max_err={max_err:.3e}, g_ift={np.round(g_ift, 6)}")
+    np.testing.assert_allclose(g_ift, g_fd, rtol=1e-4, atol=1e-5)
+
+
+def test_free_energy_and_kl_gradients_vs_exact_quadrature():
+    def circle_c(q):
+        return jnp.array([0.5 * (jnp.sum(q * q) - 1.0)], dtype=q.dtype)
+
+    def u_theta(q, th):
+        return 1.5 * (1.0 - q[0] * q[0]) + th[0] * q[0] + th[1] * (q[0] * q[0])
+
+    beta = 4.0
+    th0 = jnp.array([-0.15, 0.2], dtype=jnp.float64)
+    p_target = 0.85
+
+    def exact_free_energies(th_np):
+        def f_basin(lo, hi):
+            grid = np.linspace(lo, hi, 2048)
+            u_vals = 1.5 * np.sin(grid) ** 2 + th_np[0] * np.cos(grid) + th_np[1] * np.cos(grid) ** 2
+            u_min = float(np.min(u_vals))
+            z, _ = quad(
+                lambda a: np.exp(-beta * (1.5 * np.sin(a) ** 2 + th_np[0] * np.cos(a) + th_np[1] * np.cos(a) ** 2 - u_min)),
+                lo, hi, epsabs=1e-13, epsrel=1e-13,
+            )
+            return u_min - np.log(z) / beta
+
+        fa = f_basin(0.5 * np.pi, 1.5 * np.pi)
+        fb = f_basin(-0.5 * np.pi, 0.5 * np.pi)
+        pb = 1.0 / (1.0 + np.exp(beta * (fb - fa)))
+        kl = p_target * np.log(p_target / pb) + (1.0 - p_target) * np.log((1.0 - p_target) / (1.0 - pb))
+        return fa, fb, pb, kl
+
+    eps = 1e-5
+    th_np = np.asarray(th0)
+    fa0, fb0, pb0, _ = exact_free_energies(th_np)
+    g_fa_exact, g_fb_exact, g_kl_exact = np.zeros(2), np.zeros(2), np.zeros(2)
+    for j in range(2):
+        e = np.zeros(2); e[j] = eps
+        fap, fbp, _, klp = exact_free_energies(th_np + e)
+        fam, fbm, _, klm = exact_free_energies(th_np - e)
+        g_fa_exact[j] = (fap - fam) / (2.0 * eps)
+        g_fb_exact[j] = (fbp - fbm) / (2.0 * eps)
+        g_kl_exact[j] = (klp - klm) / (2.0 * eps)
+
+    # Sample with PT-CHMC
+    betas = make_beta_ladder(0.25, beta, 5)
+    dts = 0.25 / jnp.sqrt(jnp.maximum(betas / 0.25, 1.0))
+    pt = run_parallel_tempering_chmc(
+        jnp.array([-1.0, 0.0]), lambda q: u_theta(q, th0), circle_c, betas,
+        jax.random.PRNGKey(42), n_rounds=450, n_chains=16, step_size=dts, n_leapfrog=5,
+    )
+    cold = np.asarray(pt.samples[:, 120:, -1, :]).reshape((-1, 2))
+    mask_b = cold[:, 0] > 0.0
+    pb_est = float(np.mean(mask_b))
+
+    g_fa_mc = np.asarray(free_energy_gradient(cold[~mask_b], th0, u_theta))
+    g_fb_mc = np.asarray(free_energy_gradient(cold[mask_b], th0, u_theta))
+    g_df_mc = np.asarray(free_energy_diff_gradient(cold[~mask_b], cold[mask_b], th0, u_theta))
+    g_kl_mc = np.asarray(basin_kl_gradient(cold[~mask_b], cold[mask_b], pb_est, p_target, beta, th0, u_theta))
+
+    np.testing.assert_allclose(g_fa_mc, g_fa_exact, atol=0.04)
+    np.testing.assert_allclose(g_fb_mc, g_fb_exact, atol=0.04)
+    np.testing.assert_allclose(g_df_mc, g_fb_exact - g_fa_exact, atol=0.05)
+    np.testing.assert_allclose(g_kl_mc, g_kl_exact, atol=0.15)
+
+    # Exact weighted free_energy_gradient check
+    pts = jnp.array([[1.0, 0.0], [-1.0, 0.0]])
+    w = jnp.array([1.0, 3.0])
+    gw = np.asarray(free_energy_gradient(pts, th0, u_theta, weights=w))
+    # grad_th U = (q0, q0^2) -> weighted mean = (1*1 + 3*(-1))/4 = -0.5, (1+3)/4 = 1.0
+    np.testing.assert_allclose(gw, np.array([-0.5, 1.0]), atol=1e-14)
+    print(
+        f"\n[PHASE 5 FREE-ENERGY] S1 grad_dF: MC={np.round(g_df_mc, 4)} vs exact={np.round(g_fb_exact - g_fa_exact, 4)} | "
+        f"grad_KL: MC={np.round(g_kl_mc, 4)} vs exact={np.round(g_kl_exact, 4)}"
+    )
+
+
+def test_kresling_free_energy_and_thickness_ift_inverse_design():
+    # 1. Free-energy basin-occupancy programming via PT-CHMC + optax
+    fe = optimize_kresling_free_energy(
+        target_prob_col=0.80, n_opt_steps=6, learning_rate=0.05,
+        n_chains=4, n_rounds=140, burn_in_rounds=40, seed=0, verbose=False,
+    )
+    assert fe.final_prob_b > fe.init_prob_b + 0.12
+    assert 0.62 < fe.final_prob_b < 0.98
+    assert float(fe.final_pt_stats.max_constraint_residual) < 1e-6
+    assert float(fe.final_pt_stats.max_tangent_residual) < 1e-6
+    assert fe.final_min_panel_distance > 0.05
+
+    # 2. Zero-thickness (jamming) vs. finite-thickness IPC+IFT comparison
+    r_zero = optimize_kresling_thickness_ift(
+        thickness=0.16, kappa=0.0, n_opt_steps=25, name="zero_thickness", verbose=False
+    )
+    r_thick = optimize_kresling_thickness_ift(
+        thickness=0.16, kappa=500.0, n_opt_steps=25, name="finite_thickness", verbose=False
+    )
+    assert r_zero.max_constraint_residual < 1e-10
+    assert r_thick.max_constraint_residual < 1e-10
+    assert r_thick.stroke > 0.45  # remains genuinely bistable with improved stroke
+    assert abs(r_thick.energy_gap) < 0.25
+    # Zero-thickness crushes panels past -180 deg (inside-out self-intersection!);
+    # finite-thickness stays on the physical branch with clean clearance
+    assert r_zero.min_panel_distance_col < 0.10
+    assert r_thick.min_panel_distance_col > r_zero.min_panel_distance_col + 0.04
+    base_k = make_kresling_cell(4, 1.0, 1.55, 20.0)
+    hinges_k = jnp.asarray(base_k.hinges, dtype=jnp.int32)
+    is_vert_k = (base_k.hinges[:, 2] - base_k.hinges[:, 1]) == 4
+    phi_zero_vert = np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(r_zero.q_col), hinges_k))[is_vert_k])
+    phi_thick_vert = np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(r_thick.q_col), hinges_k))[is_vert_k])
+    assert np.all(phi_zero_vert > 150.0)  # crossed past -180 deg into self-intersecting branch
+    assert np.all(phi_thick_vert < -140.0)  # stays cleanly on physical non-intersecting branch
+
+    # Odd-sided Kresling (n_sides=5) regression check for non-diametral chord rest lengths
+    r_pent = optimize_kresling_thickness_ift(
+        thickness=0.12, kappa=500.0, n_sides=5, h_dep_init=1.65, tw_dep_init=20.0,
+        n_opt_steps=2, name="pent_check", verbose=False,
+    )
+    assert r_pent.max_constraint_residual < 1e-10 and r_pent.stroke > 0.2
+    print(
+        f"\n[PHASE 5 DESIGN] Free-Energy P_col: {fe.init_prob_b:.3f} -> {fe.final_prob_b:.3f} (target=0.80, "
+        f"min_d={fe.final_min_panel_distance:.4f}) | "
+        f"IFT Zero min_d_col={r_zero.min_panel_distance_col:.4f} (stroke={r_zero.stroke:.3f}) vs "
+        f"IFT Finite min_d_col={r_thick.min_panel_distance_col:.4f} (stroke={r_thick.stroke:.3f})"
+    )
+
+
+def test_svg_stl_exports_and_plotly_visualizers(tmp_path: Path):
+    meshes = [
+        ("miura_2x2", make_miura_ori_tessellation(2, 2, fold_angle_deg=35.0), 0, (10, 14)),
+        ("kresling_s2", make_kresling_tower(2, 4, story_height=1.2, twist_deg=25.0), 2, (12, 8)),
+        ("stent_wb", make_cylindrical_stent(6, 1, deployment_angle_deg=35.0, branch="waterbomb"), 1, (18, 24)),
+        ("stent_pl", make_cylindrical_stent(6, 2, deployment_angle_deg=35.0, branch="pleated"), 3, (18, 18)),
+    ]
+    for name, mesh, expected_min_tabs, (exp_m, exp_v) in meshes:
+        svg_info = export_svg_pattern(mesh, tmp_path / f"{name}.svg", title=name)
+        assert svg_info.max_length_error < 1e-12
+        assert svg_info.width_mm > 10.0 and svg_info.height_mm > 10.0
+        assert svg_info.n_cut_edges > 0
+        assert svg_info.n_mountain_edges == exp_m, f"{name}: M={svg_info.n_mountain_edges} vs {exp_m}"
+        assert svg_info.n_valley_edges == exp_v, f"{name}: V={svg_info.n_valley_edges} vs {exp_v}"
+        if expected_min_tabs == 0:
+            assert svg_info.n_glue_tabs == 0
+        else:
+            assert svg_info.n_glue_tabs >= expected_min_tabs
+        if name == "stent_wb":
+            # Exact minimum-area horizontal strip: 12*40=480mm wide, 2*40=80mm tall (+margins/tab/footer)
+            assert svg_info.width_mm > 480.0 and svg_info.height_mm < 130.0
+
+        root = ET.fromstring(svg_info.path.read_text(encoding="utf-8"))
+        ids = {elem.attrib.get("id") for elem in root.iter() if "id" in elem.attrib}
+        assert {"panels", "cut_lines", "mountain_folds", "valley_folds", "annotations"}.issubset(ids)
+
+        stl_info = export_stl_mesh(mesh, tmp_path / f"{name}.stl", panel_thickness=0.04, scale_mm=40.0)
+        assert stl_info.is_watertight
+        assert stl_info.volume_mm3 > 0.0
+        loaded = trimesh.load(str(stl_info.path))
+        assert loaded.is_watertight
+        assert loaded.volume > 0.0
+        assert len(loaded.faces) == stl_info.n_faces
+
+        # Zero-thickness surface STL check
+        surf_info = export_stl_mesh(mesh, tmp_path / f"{name}_surf.stl", panel_thickness=0.0)
+        assert surf_info.n_faces == len(mesh.triangles)
+
+    # Plotly 3D static mesh & folding animation HTML export
+    stent = make_cylindrical_stent(6, 1, deployment_angle_deg=35.0, branch="pleated")
+    fig_static = plot_origami_mesh_3d(stent, save_html=tmp_path / "stent_static.html")
+    assert len(fig_static.data) == 4
+    assert (tmp_path / "stent_static.html").stat().st_size > 1000
+
+    traj = np.stack(
+        [make_cylindrical_stent(6, 1, deployment_angle_deg=a, branch="pleated").vertices for a in (20.0, 45.0, 70.0)],
+        axis=0,
+    )
+    fig_anim = plot_folding_animation_3d(
+        stent, traj, frame_labels=["20 deg", "45 deg", "70 deg"], save_html=tmp_path / "stent_anim.html"
+    )
+    assert len(fig_anim.frames) == 3
+    assert (tmp_path / "stent_anim.html").stat().st_size > 1000
+
+    p4_json = Path("docs/phase4_benchmarks.json")
+    if p4_json.exists():
+        fig_p4 = plot_benchmark_summary(p4_json, save_html=tmp_path / "p4.html")
+        assert len(fig_p4.data) >= 4
+        assert (tmp_path / "p4.html").stat().st_size > 1000
+
+
+def test_stent_ift_inverse_design_zero_vs_finite_thickness():
+    # 1. Exact IFT gradient vs central finite differences on 60-DOF stent with active VF/EE IPC
+    m_dep = make_cylindrical_stent(4, 1, a=1.0, b=1.0, deployment_angle_deg=35.0, branch="waterbomb")
+    n_verts = len(m_dep.vertices)
+    q_ref = jnp.asarray(m_dep.vertices, dtype=jnp.float64)
+    com_ref = jnp.mean(q_ref, axis=0)
+    bars_j = jnp.asarray(m_dep.bars, dtype=jnp.int32)
+    l0_j = jnp.asarray(m_dep.bar_rest_lengths, dtype=jnp.float64)
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    k_hinge_j = jnp.full((len(m_dep.hinges),), 1.0, dtype=jnp.float64)
+    phi_dep = dihedral_angles(q_ref, hinges_j)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    edge_lens = np.linalg.norm(m_dep.vertices[m_dep.hinges[:, 2]] - m_dep.vertices[m_dep.hinges[:, 1]], axis=-1)
+    m_mid = jnp.asarray(np.isclose(edge_lens, 1.0, atol=1e-3), dtype=jnp.float64)
+    m_diag = jnp.asarray(np.isclose(edge_lens, np.sqrt(2.0), atol=1e-3), dtype=jnp.float64)
+    m_vert = jnp.asarray(np.isclose(edge_lens, 2.0, atol=1e-3), dtype=jnp.float64)
+
+    def stent_c(q_flat, th):
+        del th
+        q = q_flat.reshape((n_verts, 3))
+        diff = q[bars_j[:, 1]] - q[bars_j[:, 0]]
+        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - l0_j * l0_j)
+        trans = jnp.mean(q - q_ref, axis=0)
+        rot = jnp.mean(jnp.cross(q_ref - com_ref, q - q_ref), axis=0)
+        return jnp.concatenate([bar_c, trans, rot], axis=0)
+
+    def stent_u(q_flat, th):
+        q = q_flat.reshape((n_verts, 3))
+        rest_a = phi_dep + th[0] * m_mid + th[1] * m_diag + th[2] * m_vert
+        return hinge_energy(q, hinges_j, rest_a, k_hinge_j) + ipc_contact_energy(
+            q, pairs, thickness=0.25, kappa=500.0
+        )
+
+    def stent_loss(q_flat, th):
+        q = q_flat.reshape((n_verts, 3))
+        return jnp.mean(q[:, 0] ** 2 + q[:, 1] ** 2) + 0.03 * jnp.sum(th * th)
+
+    th_t = jnp.array([-1.2, 1.3, -1.0], dtype=jnp.float64)
+    eq = solve_constrained_equilibrium(q_ref.reshape(-1), th_t, stent_u, stent_c)
+    assert eq.converged and eq.constraint_residual < 1e-12 and eq.stationarity_residual < 1e-9
+    assert float(ipc_contact_energy(eq.q_star.reshape((n_verts, 3)), pairs, thickness=0.25, kappa=500.0)) > 0.0
+
+    g_ift = np.asarray(implicit_equilibrium_grad(eq.q_star, eq.lam_star, th_t, stent_u, stent_c, stent_loss))
+    eps = 1e-6
+    g_fd = np.zeros(3, dtype=np.float64)
+    for j in range(3):
+        e = np.zeros(3, dtype=np.float64)
+        e[j] = eps
+        ep = solve_constrained_equilibrium(eq.q_star, th_t + e, stent_u, stent_c)
+        em = solve_constrained_equilibrium(eq.q_star, th_t - e, stent_u, stent_c)
+        assert ep.converged and em.converged
+        g_fd[j] = (float(stent_loss(ep.q_star, th_t + e)) - float(stent_loss(em.q_star, th_t - e))) / (2.0 * eps)
+    np.testing.assert_allclose(g_ift, g_fd, rtol=1e-6, atol=1e-7)
+
+    # 2. End-to-end zero-thickness (self-intersecting inversion) vs. finite-thickness IPC crimping
+    s_zero = optimize_stent_thickness_ift(
+        thickness=0.25, kappa=0.0, n_circ=4, n_opt_steps=25, name="stent_zero", verbose=False
+    )
+    s_thick = optimize_stent_thickness_ift(
+        thickness=0.25, kappa=500.0, n_circ=4, n_opt_steps=25, name="stent_finite", verbose=False
+    )
+    assert s_zero.max_constraint_residual < 1e-10
+    assert s_thick.max_constraint_residual < 1e-10
+    # Zero-thickness crushes panels through the axis (min_d -> 0, inverted vertical crease > +120 deg)
+    assert s_zero.min_panel_distance_during_opt < 0.02
+    assert s_zero.vert_dihedral_deg_crimped > 120.0
+    # Finite-thickness achieves strong compaction (>30% outer area) while preserving full physical clearance
+    assert s_thick.area_compaction_pct > 30.0
+    assert s_thick.min_panel_distance_crimped > 0.22
+    assert s_thick.min_panel_distance_during_opt > 0.22
+    assert s_thick.vert_dihedral_deg_crimped < -140.0
+    assert s_thick.q_trajectory.shape == (27, 20, 3)
+
+
+def test_publication_static_figures_generation(tmp_path: Path):
+    req = [
+        Path("docs/phase4_benchmarks.json"),
+        Path("docs/penalty_sweep.json"),
+        Path("exports/phase5_results.json"),
+        Path("exports/stent_design_results.json"),
+    ]
+    if all(p.exists() for p in req):
+        outs = generate_all_figures(out_dir=tmp_path)
+        assert len(outs) == 4
+        for _, (png_p, svg_p) in outs.items():
+            assert png_p.exists() and png_p.stat().st_size > 20_000
+            assert svg_p.exists() and svg_p.stat().st_size > 10_000

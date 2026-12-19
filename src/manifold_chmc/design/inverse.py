@@ -1,0 +1,1447 @@
+"""Differentiable inverse design via thermodynamic free-energy gradients and IFT.
+
+Never backpropagates through discrete Metropolis-Hastings accept/reject steps.
+Implements two exact, mathematically grounded differentiation frameworks:
+1. Constrained-equilibrium Implicit Function Theorem (IFT) adjoint differentiation:
+   solves the KKT stationarity system at constrained equilibria on M = {q: c(q, theta) = 0}
+   and computes exact total derivatives dL(q*(theta), theta) / dtheta via a single symmetric
+   KKT adjoint solve (supporting both theta-dependent potentials and theta-dependent
+   holonomic constraints).
+2. Thermodynamic free-energy gradients over PT-CHMC-discovered basins:
+   computes grad_theta F_k(theta) = E_{pi_theta^(k)}[grad_theta U_theta(q)] and bounded
+   KL basin-occupancy gradients beta * (p_B* - p_B(theta)) * (grad F_B - grad F_A),
+   paired with optax optimizers to program multi-stable energy landscapes under active
+   finite-thickness IPC contact barriers.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Sequence, Tuple
+import weakref
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+from manifold_chmc.geometry import BarHingeMesh, kresling_dual_state, make_kresling_cell
+from manifold_chmc.physics import (
+    ContactPairs,
+    bar_energy,
+    build_contact_pairs,
+    dihedral_angles,
+    hinge_energy,
+    ipc_contact_energy,
+    min_panel_distance,
+)
+from manifold_chmc.samplers import (
+    ParallelTemperingStats,
+    make_beta_ladder,
+    run_parallel_tempering_chmc,
+)
+
+
+@dataclass(frozen=True)
+class ConstrainedEquilibrium:
+    """Converged KKT constrained equilibrium (q*, lambda*) on M = {q: c(q, theta) = 0}."""
+
+    q_star: jnp.ndarray
+    lam_star: jnp.ndarray
+    energy: float
+    stationarity_residual: float
+    constraint_residual: float
+    min_reduced_hessian_eig: float
+    n_iters: int
+    converged: bool
+
+
+@dataclass(frozen=True)
+class InverseDesignHistory:
+    """Per-iteration trace of an inverse-design optimization run."""
+
+    thetas: List[np.ndarray]
+    losses: List[float]
+    grad_norms: List[float]
+    metrics: List[Dict[str, float]]
+
+
+@dataclass(frozen=True)
+class FreeEnergyDesignResult:
+    """Outputs of a thermodynamic free-energy inverse design optimization."""
+
+    theta_init: np.ndarray
+    theta_opt: np.ndarray
+    target_prob_b: float
+    init_prob_b: float
+    final_prob_b: float
+    history: InverseDesignHistory
+    final_pt_stats: ParallelTemperingStats
+    final_min_panel_distance: float
+
+
+@dataclass(frozen=True)
+class KreslingThicknessDesignResult:
+    """Comparison of zero-thickness vs. finite-thickness IFT inverse design."""
+
+    name: str
+    thickness: float
+    kappa: float
+    theta_init: np.ndarray
+    theta_opt: np.ndarray
+    q_dep: np.ndarray
+    q_col: np.ndarray
+    energy_dep: float
+    energy_col: float
+    energy_gap: float
+    stroke: float
+    min_panel_distance_dep: float
+    min_panel_distance_col: float
+    max_constraint_residual: float
+    history: InverseDesignHistory
+
+
+@dataclass(frozen=True)
+class StentThicknessDesignResult:
+    """Outputs of zero- vs. finite-thickness IFT inverse design on a cylindrical stent."""
+
+    name: str
+    n_circ: int
+    thickness: float
+    kappa: float
+    theta_init: np.ndarray
+    theta_opt: np.ndarray
+    q_dep: np.ndarray
+    q_crimped: np.ndarray
+    q_trajectory: np.ndarray
+    r_rms_dep: float
+    r_rms_crimped: float
+    r_max_dep: float
+    r_max_crimped: float
+    r_in_dep: float
+    r_in_crimped: float
+    area_compaction_pct: float
+    min_panel_distance_dep: float
+    min_panel_distance_crimped: float
+    min_panel_distance_during_opt: float
+    vert_dihedral_deg_crimped: float
+    max_constraint_residual: float
+    max_stationarity_residual: float
+    history: InverseDesignHistory
+
+
+# ---------------------------------------------------------------------------
+# 1. Constrained Equilibrium Solver & Exact IFT Adjoint Differentiation
+# ---------------------------------------------------------------------------
+
+
+def _lagrangian(
+    q: jnp.ndarray,
+    lam: jnp.ndarray,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    constraint_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+) -> jnp.ndarray:
+    return potential_fn(q, theta) + jnp.dot(lam, constraint_fn(q, theta))
+
+
+_KKT_CACHE: "weakref.WeakKeyDictionary[Callable, weakref.WeakKeyDictionary[Callable, Tuple[Callable, Callable, Callable, Callable]]]" = weakref.WeakKeyDictionary()
+
+
+def _get_kkt_fns(
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    constraint_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+):
+    """Cache JIT-compiled (u, vg_u, jac_c, hess_l) weakly keyed by (potential_fn, constraint_fn)."""
+    try:
+        inner = _KKT_CACHE.get(potential_fn)
+        if inner is not None:
+            cached = inner.get(constraint_fn)
+            if cached is not None:
+                return cached
+    except TypeError:
+        inner = None
+
+    u_jit = jax.jit(potential_fn)
+    vg_u = jax.jit(jax.value_and_grad(potential_fn, argnums=0))
+    jac_c = jax.jit(jax.jacrev(constraint_fn, argnums=0))
+    hess_l = jax.jit(
+        jax.hessian(lambda x, l, t: potential_fn(x, t) + jnp.dot(l, constraint_fn(x, t)), argnums=0)
+    )
+    fns = (u_jit, vg_u, jac_c, hess_l)
+    try:
+        if inner is None:
+            inner = weakref.WeakKeyDictionary()
+            _KKT_CACHE[potential_fn] = inner
+        inner[constraint_fn] = fns
+    except TypeError:
+        pass
+    return fns
+
+
+def solve_constrained_equilibrium(
+    q_init: jnp.ndarray,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    constraint_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    max_iters: int = 60,
+    tol: float = 1e-10,
+    c_tol: float = 1e-11,
+    reg: float = 1e-12,
+    enforce_minimum: bool = True,
+) -> ConstrainedEquilibrium:
+    """Find a local constrained equilibrium (q*, lam*) via inertia-regularized KKT Newton.
+
+    Solves the KKT stationarity conditions::
+
+        grad_q U(q*, theta) + J_q(q*, theta)^T lam* = 0
+        c(q*, theta)                                = 0
+
+    using exact second-order Hessian-of-Lagrangian steps with nullspace inertia
+    regularization (ensuring descent into a local minimum when ``enforce_minimum=True``)
+    and exact L1 merit-function backtracking line search.
+    """
+    q = jnp.asarray(q_init, dtype=jnp.float64)
+    th = jnp.asarray(theta, dtype=jnp.float64)
+    d = int(q.shape[0])
+
+    u_jit, vg_u, jac_c, hess_l = _get_kkt_fns(potential_fn, constraint_fn)
+
+    c0 = constraint_fn(q, th)
+    m = int(c0.shape[0])
+    _, g0 = vg_u(q, th)
+    J0 = jac_c(q, th)
+    # Least-squares multiplier estimate minimizing ||g + J^T lam||_2
+    lam = -jnp.linalg.solve(J0 @ J0.T + reg * jnp.eye(m, dtype=q.dtype), J0 @ g0)
+
+    stat_res = float("inf")
+    c_res = float("inf")
+    min_eig = float("nan")
+    converged = False
+    eye_d = np.eye(d, dtype=np.float64)
+    eye_m = np.eye(m, dtype=np.float64)
+
+    n_done = 0
+    for it in range(max_iters):
+        n_done = it
+        u_val, g_val = vg_u(q, th)
+        c_val = constraint_fn(q, th)
+        J_val = jac_c(q, th)
+
+        g_np = np.asarray(g_val, dtype=np.float64)
+        c_np = np.asarray(c_val, dtype=np.float64)
+        J_np = np.asarray(J_val, dtype=np.float64)
+        lam_np = np.asarray(lam, dtype=np.float64)
+
+        grad_l = g_np + J_np.T @ lam_np
+        stat_res = float(np.max(np.abs(grad_l)))
+        c_res = float(np.max(np.abs(c_np)))
+
+        H_np = np.asarray(hess_l(q, lam, th), dtype=np.float64)
+        H_np = 0.5 * (H_np + H_np.T)
+
+        # Compute reduced Hessian Z^T H Z in tangent space ker(J) for inertia control
+        _, _, vt = np.linalg.svd(J_np, full_matrices=True)
+        Z = vt[m:].T if d > m else np.zeros((d, 0), dtype=np.float64)
+        if Z.shape[1] > 0:
+            H_red = Z.T @ H_np @ Z
+            H_red = 0.5 * (H_red + H_red.T)
+            min_eig = float(np.min(np.linalg.eigvalsh(H_red)))
+        else:
+            min_eig = float("inf")
+
+        if stat_res < tol and c_res < c_tol and (not enforce_minimum or min_eig >= -1e-9):
+            converged = True
+            break
+
+        gamma = 0.0
+        if enforce_minimum and Z.shape[1] > 0 and min_eig <= 1e-6:
+            gamma = max(-min_eig + 1e-2, 1e-3)
+
+        # Assemble & solve symmetric KKT saddle-point linear system
+        K = np.zeros((d + m, d + m), dtype=np.float64)
+        K[:d, :d] = H_np + (gamma + reg) * eye_d
+        K[:d, d:] = J_np.T
+        K[d:, :d] = J_np
+        K[d:, d:] = -reg * eye_m
+        rhs = -np.concatenate([grad_l, c_np])
+
+        try:
+            sol = np.linalg.solve(K, rhs)
+        except np.linalg.LinAlgError:
+            sol, *_ = np.linalg.lstsq(K, rhs, rcond=None)
+        dq = sol[:d]
+        dlam = sol[d:]
+
+        # Cap huge trial steps early in optimization to stay within the basin
+        step_norm = float(np.linalg.norm(dq))
+        if step_norm > 0.5:
+            scale = 0.5 / step_norm
+            dq = dq * scale
+            dlam = dlam * scale
+
+        # Accept full Newton step immediately when it strictly contracts the KKT residual
+        # (standard Maratos-effect safeguard for curved manifolds near a solution).
+        q_np = np.asarray(q, dtype=np.float64)
+        kkt_res = max(stat_res, c_res)
+        if gamma == 0.0 and step_norm < 0.25:
+            q_full = jnp.asarray(q_np + dq, dtype=jnp.float64)
+            lam_full = jnp.asarray(lam_np + dlam, dtype=jnp.float64)
+            _, g_f = vg_u(q_full, th)
+            c_f = constraint_fn(q_full, th)
+            J_f = jac_c(q_full, th)
+            kkt_f = max(
+                float(jnp.max(jnp.abs(g_f + J_f.T @ lam_full))),
+                float(jnp.max(jnp.abs(c_f))),
+            )
+            if np.isfinite(kkt_f) and kkt_f < 0.8 * kkt_res:
+                q, lam = q_full, lam_full
+                continue
+
+        # Exact L1 merit backtracking line search
+        mu = max(float(np.max(np.abs(lam_np + dlam))) * 2.0 + 10.0, 100.0)
+        merit0 = float(u_val) + mu * float(np.sum(np.abs(c_np)))
+        alpha = 1.0
+        q_np = np.asarray(q, dtype=np.float64)
+        accepted = False
+        for _ in range(18):
+            q_try = jnp.asarray(q_np + alpha * dq, dtype=jnp.float64)
+            u_try = float(u_jit(q_try, th))
+            c_try = np.asarray(constraint_fn(q_try, th), dtype=np.float64)
+            merit_try = u_try + mu * float(np.sum(np.abs(c_try)))
+            if np.isfinite(merit_try) and (
+                merit_try <= merit0 - 1e-4 * alpha * max(abs(merit0) * 1e-8, 0.0)
+                or float(np.max(np.abs(c_try))) < 0.5 * c_res
+            ):
+                q = q_try
+                lam = jnp.asarray(lam_np + alpha * dlam, dtype=jnp.float64)
+                accepted = True
+                break
+            alpha *= 0.5
+        if not accepted:
+            q = jnp.asarray(q_np + alpha * dq, dtype=jnp.float64)
+            lam = jnp.asarray(lam_np + alpha * dlam, dtype=jnp.float64)
+    else:
+        n_done = max_iters
+
+    # Final exact residual & multiplier refresh
+    u_final, g_final = vg_u(q, th)
+    c_final = constraint_fn(q, th)
+    J_final = jac_c(q, th)
+    lam = -jnp.linalg.solve(J_final @ J_final.T + reg * jnp.eye(m, dtype=q.dtype), J_final @ g_final)
+    stat_res = float(jnp.max(jnp.abs(g_final + J_final.T @ lam)))
+    c_res = float(jnp.max(jnp.abs(c_final)))
+    if not converged and stat_res < tol and c_res < c_tol and (not enforce_minimum or min_eig >= -1e-9):
+        converged = True
+
+    return ConstrainedEquilibrium(
+        q_star=q,
+        lam_star=lam,
+        energy=float(u_final),
+        stationarity_residual=stat_res,
+        constraint_residual=c_res,
+        min_reduced_hessian_eig=min_eig,
+        n_iters=n_done,
+        converged=converged,
+    )
+
+
+def implicit_equilibrium_grad(
+    q_star: jnp.ndarray,
+    lam_star: jnp.ndarray,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    constraint_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    loss_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    reg: float = 1e-12,
+) -> jnp.ndarray:
+    """Compute exact total derivative ``dL(q*(theta), theta) / dtheta`` via IFT adjoint.
+
+    Solves one symmetric KKT adjoint system ``K [v_q; v_lam] = [grad_q L; 0]`` and
+    returns::
+
+        grad_theta L(q*, theta)
+          - grad_theta ( <v_q, grad_q L_lag(q*, lam*, theta)> + <v_lam, c(q*, theta)> )
+
+    holding ``(q*, lam*, v_q, v_lam)`` fixed. Supports both ``theta``-dependent
+    potentials and ``theta``-dependent holonomic constraints.
+    """
+    q = jnp.asarray(q_star, dtype=jnp.float64)
+    lam = jnp.asarray(lam_star, dtype=jnp.float64)
+    th = jnp.asarray(theta, dtype=jnp.float64)
+    d = int(q.shape[0])
+
+    _, _, jac_c, hess_l = _get_kkt_fns(potential_fn, constraint_fn)
+    c_val = constraint_fn(q, th)
+    m = int(c_val.shape[0])
+
+    H = hess_l(q, lam, th)
+    H = 0.5 * (H + H.T)
+    J = jac_c(q, th)
+
+    K = jnp.block(
+        [
+            [H + reg * jnp.eye(d, dtype=q.dtype), J.T],
+            [J, -reg * jnp.eye(m, dtype=q.dtype)],
+        ]
+    )
+    grad_q_loss = jax.grad(loss_fn, argnums=0)(q, th)
+    grad_th_loss = jax.grad(loss_fn, argnums=1)(q, th)
+
+    rhs = jnp.concatenate([grad_q_loss, jnp.zeros((m,), dtype=q.dtype)], axis=0)
+    adj = jnp.linalg.solve(K, rhs)
+    v_q = jax.lax.stop_gradient(adj[:d])
+    v_lam = jax.lax.stop_gradient(adj[d:])
+
+    def coupling(th_var: jnp.ndarray) -> jnp.ndarray:
+        grad_q_lag = jax.grad(lambda x: _lagrangian(x, lam, th_var, potential_fn, constraint_fn))(q)
+        return jnp.dot(v_q, grad_q_lag) + jnp.dot(v_lam, constraint_fn(q, th_var))
+
+    return grad_th_loss - jax.grad(coupling)(th)
+
+
+def implicit_equilibrium_jacobian(
+    q_star: jnp.ndarray,
+    lam_star: jnp.ndarray,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    constraint_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    reg: float = 1e-12,
+) -> jnp.ndarray:
+    """Compute the full implicit equilibrium Jacobian ``dq*(theta) / dtheta`` of shape ``(D, P)``."""
+    q = jnp.asarray(q_star, dtype=jnp.float64)
+    lam = jnp.asarray(lam_star, dtype=jnp.float64)
+    th = jnp.asarray(theta, dtype=jnp.float64)
+    d = int(q.shape[0])
+    m = int(constraint_fn(q, th).shape[0])
+
+    H = jax.hessian(lambda x: _lagrangian(x, lam, th, potential_fn, constraint_fn))(q)
+    H = 0.5 * (H + H.T)
+    J = jax.jacrev(lambda x: constraint_fn(x, th))(q)
+    K = jnp.block(
+        [
+            [H + reg * jnp.eye(d, dtype=q.dtype), J.T],
+            [J, -reg * jnp.eye(m, dtype=q.dtype)],
+        ]
+    )
+
+    d_grad_l_d_th = jax.jacrev(
+        lambda t: jax.grad(lambda x: _lagrangian(x, lam, t, potential_fn, constraint_fn))(q)
+    )(th)
+    d_c_d_th = jax.jacrev(lambda t: constraint_fn(q, t))(th)
+    rhs = -jnp.concatenate([d_grad_l_d_th, d_c_d_th], axis=0)
+    sol = jnp.linalg.solve(K, rhs)
+    return sol[:d]
+
+
+# ---------------------------------------------------------------------------
+# 2. Thermodynamic Free-Energy Gradients over CHMC-Discovered Basins
+# ---------------------------------------------------------------------------
+
+
+def free_energy_gradient(
+    samples: jnp.ndarray | np.ndarray,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    weights: jnp.ndarray | np.ndarray | None = None,
+) -> jnp.ndarray:
+    """Estimate exact basin free-energy gradient ``grad_theta F_k = E_{pi_k}[grad_theta U_theta(q)]``.
+
+    Args:
+        samples: States sampled from basin ``k``, shape ``(N, D)`` (or arbitrary leading dims).
+        theta: Current design parameters, shape ``(P,)`` or pytree.
+        potential_fn: Parameterized potential ``U(q, theta) -> scalar``.
+        weights: Optional non-negative sample weights of shape ``(N,)`` (normalized internally).
+    """
+    pts = jnp.asarray(samples, dtype=jnp.float64)
+    pts = pts.reshape((-1, pts.shape[-1]))
+    if pts.shape[0] == 0:
+        raise ValueError("samples must be non-empty.")
+
+    grad_th = jax.jit(jax.vmap(jax.grad(potential_fn, argnums=1), in_axes=(0, None)))
+    per_sample = grad_th(pts, theta)
+
+    if weights is None:
+        return jax.tree_util.tree_map(lambda x: jnp.mean(x, axis=0), per_sample)
+
+    w = jnp.asarray(weights, dtype=jnp.float64).reshape((-1,))
+    w_sum = jnp.sum(w)
+    if float(w_sum) <= 0.0:
+        raise ValueError("weights must have positive sum.")
+    w_norm = w / w_sum
+    return jax.tree_util.tree_map(
+        lambda x: jnp.tensordot(w_norm, x, axes=([0], [0])), per_sample
+    )
+
+
+def free_energy_diff_gradient(
+    samples_a: jnp.ndarray | np.ndarray,
+    samples_b: jnp.ndarray | np.ndarray,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+) -> jnp.ndarray:
+    """Estimate exact gradient of free-energy difference ``grad_theta (F_B - F_A)``."""
+    g_a = free_energy_gradient(samples_a, theta, potential_fn)
+    g_b = free_energy_gradient(samples_b, theta, potential_fn)
+    return jax.tree_util.tree_map(lambda b, a: b - a, g_b, g_a)
+
+
+def basin_kl_gradient(
+    samples_a: jnp.ndarray | np.ndarray,
+    samples_b: jnp.ndarray | np.ndarray,
+    prob_b_est: float,
+    prob_b_target: float,
+    beta: float,
+    theta: jnp.ndarray,
+    potential_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+) -> jnp.ndarray:
+    """Exact bounded gradient of ``KL(Bernoulli(p_B*) || Bernoulli(p_B(theta)))``.
+
+    Using ``d/dtheta KL(p* || p_theta) = beta * (p_B* - p_B(theta)) * (grad F_B - grad F_A)``,
+    this avoids ``log(0)`` singularities and requires zero differentiation through MH steps.
+    """
+    grad_df = free_energy_diff_gradient(samples_a, samples_b, theta, potential_fn)
+    coeff = float(beta) * (float(prob_b_target) - float(prob_b_est))
+    return jax.tree_util.tree_map(lambda g: coeff * g, grad_df)
+
+
+def optimize_kresling_free_energy(
+    target_prob_col: float = 0.80,
+    n_sides: int = 4,
+    radius: float = 1.0,
+    h_dep: float = 1.55,
+    tw_dep: float = 20.0,
+    k_diag: float = 1500.0,
+    k_chord: float = 200.0,
+    k_hinge: float = 0.6,
+    thickness: float = 0.08,
+    kappa: float = 2500.0,
+    beta_cold: float = 3.0,
+    beta_min: float = 0.15,
+    n_replicas: int = 6,
+    n_opt_steps: int = 10,
+    learning_rate: float = 0.05,
+    l2_reg: float = 0.02,
+    n_chains: int = 6,
+    n_rounds: int = 180,
+    burn_in_rounds: int = 50,
+    chmc_steps_per_swap: int = 2,
+    n_leapfrog: int = 6,
+    seed: int = 0,
+    verbose: bool = True,
+) -> FreeEnergyDesignResult:
+    """Program a bistable Kresling cell's Boltzmann basin occupancy via PT-CHMC + optax.
+
+    Design parameters ``theta = (delta_phi_vert, delta_phi_diag)`` shift the rest dihedral
+    angles of the vertical and diagonal creases away from the symmetric midpoint, tuning
+    the thermodynamic free-energy difference ``Delta F = F_col - F_dep`` to achieve
+    ``P(collapsed) = target_prob_col`` under active VF/EE IPC finite-thickness contact.
+    """
+    if not (0.05 <= target_prob_col <= 0.95):
+        raise ValueError(f"target_prob_col ({target_prob_col}) must be in [0.05, 0.95].")
+
+    dual = kresling_dual_state(n_sides, radius, h_dep, tw_dep)
+    if dual is None:
+        raise ValueError("Invalid Kresling geometry: no real collapsed dual state.")
+    h_col, tw_col = dual
+
+    m_dep = make_kresling_cell(n_sides, radius, h_dep, tw_dep)
+    m_col = make_kresling_cell(n_sides, radius, h_col, tw_col)
+    n_verts = 2 * n_sides
+
+    rigid_bars, rigid_l0, diag_bars, diag_l0 = [], [], [], []
+    for (u, v), l0 in zip(m_dep.bars, m_dep.bar_rest_lengths):
+        u, v = int(u), int(v)
+        if u < n_sides and v < n_sides:
+            continue
+        if (u >= n_sides and v >= n_sides) or (v - u == n_sides):
+            rigid_bars.append((u, v))
+            rigid_l0.append(float(l0))
+        else:
+            diag_bars.append((u, v))
+            diag_l0.append(float(l0))
+
+    rigid_bars_j = jnp.array(rigid_bars, dtype=jnp.int32)
+    rigid_l0_j = jnp.array(rigid_l0, dtype=jnp.float64)
+    diag_bars_j = jnp.array(diag_bars, dtype=jnp.int32)
+    diag_l0_j = jnp.array(diag_l0, dtype=jnp.float64)
+    bot_ref = jnp.asarray(m_dep.vertices[:n_sides], dtype=jnp.float64)
+
+    chords_list, chord_l0_list = [], []
+    if n_sides >= 4:
+        step = n_sides // 2
+        for i in range(n_sides // 2 if n_sides % 2 == 0 else n_sides):
+            u, v = n_sides + i, n_sides + (i + step) % n_sides
+            chords_list.append((u, v))
+            chord_l0_list.append(float(np.linalg.norm(m_dep.vertices[v] - m_dep.vertices[u])))
+    chords = jnp.array(chords_list, dtype=jnp.int32) if chords_list else jnp.zeros((0, 2), dtype=jnp.int32)
+    chord_l0 = jnp.array(chord_l0_list, dtype=jnp.float64) if chord_l0_list else jnp.zeros((0,), dtype=jnp.float64)
+    k_chord_j = jnp.full((chords.shape[0],), float(k_chord), dtype=jnp.float64)
+    k_diag_j = jnp.full((len(diag_bars),), float(k_diag), dtype=jnp.float64)
+
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    is_vert_hinge = jnp.asarray((m_dep.hinges[:, 2] - m_dep.hinges[:, 1]) == n_sides, dtype=jnp.float64)
+    is_diag_hinge = 1.0 - is_vert_hinge
+
+    phi_dep = dihedral_angles(jnp.asarray(m_dep.vertices), hinges_j)
+    phi_col = dihedral_angles(jnp.asarray(m_col.vertices), hinges_j)
+    phi_mid = jnp.arctan2(jnp.sin(phi_dep) + jnp.sin(phi_col), jnp.cos(phi_dep) + jnp.cos(phi_col))
+    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    def constraint_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        pin = (q[:n_sides] - bot_ref).reshape(-1)
+        diff = q[rigid_bars_j[:, 1]] - q[rigid_bars_j[:, 0]]
+        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - rigid_l0_j * rigid_l0_j)
+        return jnp.concatenate([pin, bar_c], axis=0)
+
+    def potential_theta(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        rest_angles = phi_mid + theta[0] * is_vert_hinge + theta[1] * is_diag_hinge
+        return (
+            bar_energy(q, diag_bars_j, diag_l0_j, k_diag_j)
+            + bar_energy(q, chords, chord_l0, k_chord_j)
+            + hinge_energy(q, hinges_j, rest_angles, k_hinge_j)
+            + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+        )
+
+    q_dep_flat = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
+    q_col_flat = jnp.asarray(m_col.vertices.reshape(-1), dtype=jnp.float64)
+    h_cut = 0.5 * (h_dep + h_col)
+
+    betas = make_beta_ladder(beta_min, beta_cold, n_replicas)
+    dts = 0.045 / jnp.sqrt(jnp.maximum(betas / beta_min, 1.0))
+
+    theta = jnp.zeros((2,), dtype=jnp.float64)
+    theta_init = np.asarray(theta).copy()
+    schedule = optax.cosine_decay_schedule(
+        init_value=learning_rate, decay_steps=max(n_opt_steps, 1), alpha=0.15
+    )
+    optimizer = optax.adam(learning_rate=schedule, b1=0.5, b2=0.9)
+    opt_state = optimizer.init(theta)
+
+    thetas_hist: List[np.ndarray] = []
+    losses_hist: List[float] = []
+    gnorms_hist: List[float] = []
+    metrics_hist: List[Dict[str, float]] = []
+
+    # Balanced split-basin initialization (even chains at q_dep, odd chains at q_col)
+    # eliminates warm-start hysteresis bias in stochastic free-energy gradient estimates.
+    q_bal_1d = jnp.stack(
+        [q_dep_flat if (c % 2 == 0) else q_col_flat for c in range(n_chains)], axis=0
+    )
+    q_bal = jnp.broadcast_to(q_bal_1d[:, None, :], (n_chains, n_replicas, q_dep_flat.shape[0]))
+    init_prob_b = 0.5
+    final_pt: ParallelTemperingStats | None = None
+    keys = jax.random.split(jax.random.PRNGKey(seed), n_opt_steps + 1)
+
+    for step in range(n_opt_steps):
+        u_cur = lambda q, th=theta: potential_theta(q, th)
+        pt = run_parallel_tempering_chmc(
+            q_bal,
+            u_cur,
+            constraint_fn,
+            betas,
+            keys[step],
+            n_rounds=n_rounds,
+            n_chains=n_chains,
+            step_size=dts,
+            n_leapfrog=n_leapfrog,
+            chmc_steps_per_swap=chmc_steps_per_swap,
+            swap_scheme="deo",
+        )
+        cold = np.asarray(pt.samples[:, burn_in_rounds:, -1, :]).reshape((-1, 3 * n_verts))
+        z_top = np.mean(cold.reshape((-1, n_verts, 3))[:, n_sides:, 2], axis=-1)
+        in_col = z_top < h_cut
+        p_col = float(np.mean(in_col))
+        if step == 0:
+            init_prob_b = p_col
+
+        samples_dep = cold[~in_col] if np.any(~in_col) else np.asarray(q_dep_flat)[None, :]
+        samples_col = cold[in_col] if np.any(in_col) else np.asarray(q_col_flat)[None, :]
+
+        grad_kl = basin_kl_gradient(
+            samples_dep, samples_col, p_col, target_prob_col, beta_cold, theta, potential_theta
+        )
+        grad_total = grad_kl + l2_reg * theta
+
+        # KL(Bernoulli(p*) || Bernoulli(p_col)) + 0.5 * l2_reg * ||theta||^2
+        p_clip = float(np.clip(p_col, 1e-6, 1.0 - 1e-6))
+        kl_val = float(
+            target_prob_col * np.log(target_prob_col / p_clip)
+            + (1.0 - target_prob_col) * np.log((1.0 - target_prob_col) / (1.0 - p_clip))
+        )
+        loss_val = kl_val + 0.5 * l2_reg * float(jnp.sum(theta * theta))
+        gnorm = float(jnp.linalg.norm(grad_total))
+
+        thetas_hist.append(np.asarray(theta).copy())
+        losses_hist.append(loss_val)
+        gnorms_hist.append(gnorm)
+        metrics_hist.append(
+            {
+                "p_col": p_col,
+                "kl": kl_val,
+                "max_c": float(pt.max_constraint_residual),
+                "max_jp": float(pt.max_tangent_residual),
+            }
+        )
+        if verbose:
+            print(
+                f"[FE-OPT step {step:2d}] theta={np.round(np.asarray(theta), 4).tolist()} "
+                f"p_col={p_col:.3f} (target={target_prob_col:.2f}) KL={kl_val:.4f} |g|={gnorm:.3f}"
+            )
+
+        updates, opt_state = optimizer.update(grad_total, opt_state, theta)
+        theta = jnp.clip(optax.apply_updates(theta, updates), -1.2, 1.2)
+        final_pt = pt
+
+    # Final independent validation PT-CHMC run at theta_opt (freshly initialized 100% from q_dep)
+    u_opt = lambda q: potential_theta(q, theta)
+    val_pt = run_parallel_tempering_chmc(
+        q_dep_flat,
+        u_opt,
+        constraint_fn,
+        betas,
+        keys[-1],
+        n_rounds=max(n_rounds, 240),
+        n_chains=n_chains,
+        step_size=dts,
+        n_leapfrog=n_leapfrog,
+        chmc_steps_per_swap=chmc_steps_per_swap,
+        swap_scheme="deo",
+    )
+    val_burn = max(burn_in_rounds, 80)
+    cold_val = np.asarray(val_pt.samples[:, val_burn:, -1, :]).reshape((-1, n_verts, 3))
+    final_p_col = float(np.mean(np.mean(cold_val[:, n_sides:, 2], axis=-1) < h_cut))
+    vmap_mind = jax.jit(jax.vmap(lambda q: min_panel_distance(q, pairs)))
+    final_min_d = float(jnp.min(vmap_mind(jnp.asarray(cold_val))))
+    if verbose:
+        print(
+            f"[FE-OPT VALIDATED] theta_opt={np.round(np.asarray(theta), 4).tolist()} "
+            f"p_col: {init_prob_b:.3f} -> {final_p_col:.3f} (target={target_prob_col:.2f}), "
+            f"min_d_cold={final_min_d:.4f}, max|c|={float(val_pt.max_constraint_residual):.2e}"
+        )
+
+    return FreeEnergyDesignResult(
+        theta_init=theta_init,
+        theta_opt=np.asarray(theta).copy(),
+        target_prob_b=float(target_prob_col),
+        init_prob_b=init_prob_b,
+        final_prob_b=final_p_col,
+        history=InverseDesignHistory(thetas_hist, losses_hist, gnorms_hist, metrics_hist),
+        final_pt_stats=val_pt,
+        final_min_panel_distance=final_min_d,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Finite-Thickness vs. Zero-Thickness IFT Inverse Design Comparison
+# ---------------------------------------------------------------------------
+
+
+def optimize_kresling_thickness_ift(
+    thickness: float = 0.16,
+    kappa: float = 500.0,
+    target_energy_gap: float = 0.0,
+    n_sides: int = 4,
+    radius: float = 1.0,
+    h_dep_init: float = 1.55,
+    tw_dep_init: float = 20.0,
+    k_diag: float = 1200.0,
+    k_chord: float = 200.0,
+    k_hinge: float = 1.0,
+    stroke_weight: float = 2.0,
+    gap_weight: float = 1.0,
+    n_opt_steps: int = 30,
+    learning_rate: float = 0.015,
+    name: str = "finite_thickness_ift",
+    verbose: bool = True,
+) -> KreslingThicknessDesignResult:
+    """Optimize a bistable Kresling cell for maximal compression stroke via exact IFT.
+
+    Design vector ``theta = (delta_L_vert, delta_L_diag, delta_phi_bias)`` tunes the
+    vertical bar length (entering the **holonomic constraint** ``c(q, theta) = 0``),
+    the elastic diagonal rest length, and the crease rest-angle bias (entering
+    ``U(q, theta)``) to maximize axial stroke ``h_dep - h_col`` while keeping the two
+    bistable basins balanced near ``U_col - U_dep = target_energy_gap``.
+
+    Running with ``kappa = 0.0`` gives the naive zero-thickness design (which collapses
+    panels into jamming/self-intersection); running with ``kappa > 0.0`` incorporates
+    the smooth C2 VF/EE IPC barrier directly inside the KKT equilibria and IFT adjoint,
+    yielding a cleanly snapping finite-thickness metamaterial.
+    """
+    dual = kresling_dual_state(n_sides, radius, h_dep_init, tw_dep_init)
+    if dual is None:
+        raise ValueError("Invalid initial Kresling geometry.")
+    h_col_init, tw_col_init = dual
+
+    m_dep = make_kresling_cell(n_sides, radius, h_dep_init, tw_dep_init)
+    m_col = make_kresling_cell(n_sides, radius, h_col_init, tw_col_init)
+    n_verts = 2 * n_sides
+
+    top_bars, top_l0, vert_bars, vert_l0, diag_bars, diag_l0 = [], [], [], [], [], []
+    for (u, v), l0 in zip(m_dep.bars, m_dep.bar_rest_lengths):
+        u, v = int(u), int(v)
+        if u < n_sides and v < n_sides:
+            continue
+        if u >= n_sides and v >= n_sides:
+            top_bars.append((u, v))
+            top_l0.append(float(l0))
+        elif v - u == n_sides:
+            vert_bars.append((u, v))
+            vert_l0.append(float(l0))
+        else:
+            diag_bars.append((u, v))
+            diag_l0.append(float(l0))
+
+    top_bars_j = jnp.array(top_bars, dtype=jnp.int32)
+    top_l0_j = jnp.array(top_l0, dtype=jnp.float64)
+    vert_bars_j = jnp.array(vert_bars, dtype=jnp.int32)
+    vert_l0_j = jnp.array(vert_l0, dtype=jnp.float64)
+    diag_bars_j = jnp.array(diag_bars, dtype=jnp.int32)
+    diag_l0_j = jnp.array(diag_l0, dtype=jnp.float64)
+    bot_ref = jnp.asarray(m_dep.vertices[:n_sides], dtype=jnp.float64)
+
+    chords_list, chord_l0_list = [], []
+    if n_sides >= 4:
+        step = n_sides // 2
+        for i in range(n_sides // 2 if n_sides % 2 == 0 else n_sides):
+            u, v = n_sides + i, n_sides + (i + step) % n_sides
+            chords_list.append((u, v))
+            chord_l0_list.append(float(np.linalg.norm(m_dep.vertices[v] - m_dep.vertices[u])))
+    chords = jnp.array(chords_list, dtype=jnp.int32) if chords_list else jnp.zeros((0, 2), dtype=jnp.int32)
+    chord_l0 = jnp.array(chord_l0_list, dtype=jnp.float64) if chord_l0_list else jnp.zeros((0,), dtype=jnp.float64)
+    k_chord_j = jnp.full((chords.shape[0],), float(k_chord), dtype=jnp.float64)
+    k_diag_j = jnp.full((len(diag_bars),), float(k_diag), dtype=jnp.float64)
+
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    is_vert_hinge = jnp.asarray((m_dep.hinges[:, 2] - m_dep.hinges[:, 1]) == n_sides, dtype=jnp.float64)
+    phi_dep0 = dihedral_angles(jnp.asarray(m_dep.vertices), hinges_j)
+    phi_col0 = dihedral_angles(jnp.asarray(m_col.vertices), hinges_j)
+    phi_mid = jnp.arctan2(
+        jnp.sin(phi_dep0) + jnp.sin(phi_col0), jnp.cos(phi_dep0) + jnp.cos(phi_col0)
+    )
+    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    def constraint_theta(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        pin = (q[:n_sides] - bot_ref).reshape(-1)
+        d_top = q[top_bars_j[:, 1]] - q[top_bars_j[:, 0]]
+        c_top = 0.5 * (jnp.sum(d_top * d_top, axis=-1) - top_l0_j * top_l0_j)
+        d_vert = q[vert_bars_j[:, 1]] - q[vert_bars_j[:, 0]]
+        l_vert = vert_l0_j + theta[0]
+        c_vert = 0.5 * (jnp.sum(d_vert * d_vert, axis=-1) - l_vert * l_vert)
+        return jnp.concatenate([pin, c_top, c_vert], axis=0)
+
+    def potential_theta(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        l_diag = diag_l0_j + theta[1]
+        rest_a = phi_mid + theta[2] * is_vert_hinge
+        u = (
+            bar_energy(q, diag_bars_j, l_diag, k_diag_j)
+            + bar_energy(q, chords, chord_l0, k_chord_j)
+            + hinge_energy(q, hinges_j, rest_a, k_hinge_j)
+        )
+        if kappa > 0.0:
+            u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+        return u
+
+    def height_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
+        return jnp.mean(q_flat.reshape((n_verts, 3))[n_sides:, 2])
+
+    theta = jnp.zeros((3,), dtype=jnp.float64)
+    theta_init = np.asarray(theta).copy()
+    theta_lo = jnp.array([-0.22, -0.05, -0.8], dtype=jnp.float64)
+    theta_hi = jnp.array([0.22, 0.28, 0.8], dtype=jnp.float64)
+
+    q_dep = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
+    q_col = jnp.asarray(m_col.vertices.reshape(-1), dtype=jnp.float64)
+
+    optimizer = optax.chain(optax.clip_by_global_norm(5.0), optax.adam(learning_rate=learning_rate))
+    opt_state = optimizer.init(theta)
+
+    thetas_hist: List[np.ndarray] = []
+    losses_hist: List[float] = []
+    gnorms_hist: List[float] = []
+    metrics_hist: List[Dict[str, float]] = []
+
+    eq_dep = solve_constrained_equilibrium(q_dep, theta, potential_theta, constraint_theta)
+    eq_col = solve_constrained_equilibrium(q_col, theta, potential_theta, constraint_theta)
+
+    for step in range(n_opt_steps):
+        u_dep = float(potential_theta(eq_dep.q_star, theta))
+        u_col = float(potential_theta(eq_col.q_star, theta))
+        h_dep_cur = float(height_fn(eq_dep.q_star))
+        h_col_cur = float(height_fn(eq_col.q_star))
+        stroke = h_dep_cur - h_col_cur
+        gap = u_col - u_dep
+
+        # Objective: -stroke_weight * (h_dep - h_col) + 0.5 * gap_weight * (u_col - u_dep - target)^2
+        #            + 0.25 * ||theta||^2  (smooth, bounded regularizer)
+        d_loss_d_gap = gap_weight * (gap - target_energy_gap)
+
+        loss_dep_part = lambda q, th: -stroke_weight * height_fn(q) - d_loss_d_gap * potential_theta(q, th)
+        loss_col_part = lambda q, th: stroke_weight * height_fn(q) + d_loss_d_gap * potential_theta(q, th)
+
+        g_dep = implicit_equilibrium_grad(
+            eq_dep.q_star, eq_dep.lam_star, theta, potential_theta, constraint_theta, loss_dep_part
+        )
+        g_col = implicit_equilibrium_grad(
+            eq_col.q_star, eq_col.lam_star, theta, potential_theta, constraint_theta, loss_col_part
+        )
+        grad_total = g_dep + g_col + 0.5 * theta
+
+        loss_val = (
+            -stroke_weight * stroke
+            + 0.5 * gap_weight * (gap - target_energy_gap) ** 2
+            + 0.25 * float(jnp.sum(theta * theta))
+        )
+        d_col = float(min_panel_distance(eq_col.q_star.reshape((n_verts, 3)), pairs))
+        gnorm = float(jnp.linalg.norm(grad_total))
+
+        thetas_hist.append(np.asarray(theta).copy())
+        losses_hist.append(loss_val)
+        gnorms_hist.append(gnorm)
+        metrics_hist.append(
+            {
+                "stroke": stroke,
+                "h_dep": h_dep_cur,
+                "h_col": h_col_cur,
+                "gap": gap,
+                "min_d_col": d_col,
+                "max_c": max(eq_dep.constraint_residual, eq_col.constraint_residual),
+            }
+        )
+        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
+            print(
+                f"[IFT {name:20s} step {step:2d}] stroke={stroke:.3f} (h_col={h_col_cur:.3f}) "
+                f"gap={gap:+.3f} min_d_col={d_col:.4f} |g|={gnorm:.3f}"
+            )
+
+        updates, opt_state = optimizer.update(grad_total, opt_state, theta)
+        # Backtrack design step if a large jump would collapse the bistable pair into one branch
+        step_scale = 1.0
+        for _ in range(6):
+            th_try = jnp.clip(optax.apply_updates(theta, updates * step_scale), theta_lo, theta_hi)
+            eq_dep_try = solve_constrained_equilibrium(eq_dep.q_star, th_try, potential_theta, constraint_theta)
+            eq_col_try = solve_constrained_equilibrium(eq_col.q_star, th_try, potential_theta, constraint_theta)
+            if float(height_fn(eq_dep_try.q_star) - height_fn(eq_col_try.q_star)) > 0.15:
+                theta, eq_dep, eq_col = th_try, eq_dep_try, eq_col_try
+                break
+            step_scale *= 0.5
+        else:
+            break
+
+    q_dep_np = np.asarray(eq_dep.q_star).reshape((n_verts, 3))
+    q_col_np = np.asarray(eq_col.q_star).reshape((n_verts, 3))
+    d_dep = float(min_panel_distance(jnp.asarray(q_dep_np), pairs))
+    d_col = float(min_panel_distance(jnp.asarray(q_col_np), pairs))
+    stroke_f = float(height_fn(eq_dep.q_star) - height_fn(eq_col.q_star))
+
+    return KreslingThicknessDesignResult(
+        name=name,
+        thickness=float(thickness),
+        kappa=float(kappa),
+        theta_init=theta_init,
+        theta_opt=np.asarray(theta).copy(),
+        q_dep=q_dep_np,
+        q_col=q_col_np,
+        energy_dep=eq_dep.energy,
+        energy_col=eq_col.energy,
+        energy_gap=eq_col.energy - eq_dep.energy,
+        stroke=stroke_f,
+        min_panel_distance_dep=d_dep,
+        min_panel_distance_col=d_col,
+        max_constraint_residual=max(eq_dep.constraint_residual, eq_col.constraint_residual),
+        history=InverseDesignHistory(thetas_hist, losses_hist, gnorms_hist, metrics_hist),
+    )
+
+
+def optimize_stent_thickness_ift(
+    thickness: float = 0.25,
+    kappa: float = 500.0,
+    n_circ: int = 4,
+    a: float = 1.0,
+    b: float = 1.0,
+    deployment_angle_deg: float = 35.0,
+    k_hinge: float = 1.0,
+    actuation_reg: float = 0.03,
+    n_opt_steps: int = 25,
+    learning_rate: float = 0.06,
+    name: str = "stent_finite_thickness_ift",
+    verbose: bool = True,
+) -> StentThicknessDesignResult:
+    """Optimize a deployable Kuribayashi-You waterbomb stent for radial crimping via IFT.
+
+    Uses the exact rigid-bar manifold ``c(q) = 0`` coupled with a symmetric 6-DOF Eckart
+    center-of-mass / rotation gauge (50 constraints on 60 DOFs for ``n_circ = 4``).
+    Design vector ``theta = (delta_phi_mid, delta_phi_diag, delta_phi_vert)`` programs
+    the three symmetry-distinct interior crease families to minimize the crimped radial
+    footprint ``mean(x_i^2 + y_i^2)`` under regular actuation effort.
+
+    With ``kappa = 0.0`` (zero-thickness baseline), optimization crushes panels through
+    the stent axis into severe self-intersection (``min_d -> 0``, vertical boundary
+    creases inverted past ``-180 deg``). With ``kappa > 0.0`` (finite-thickness C2 VF/EE
+    IPC barrier differentiated directly inside the KKT adjoint), the stent achieves large
+    radial compaction while halting cleanly at the physical wall-thickness boundary.
+    """
+    from manifold_chmc.geometry import make_cylindrical_stent
+
+    if n_circ < 3:
+        raise ValueError(f"n_circ ({n_circ}) must be >= 3.")
+    if thickness <= 0.0:
+        raise ValueError(f"thickness ({thickness}) must be positive.")
+    if kappa < 0.0:
+        raise ValueError(f"kappa ({kappa}) must be non-negative.")
+
+    m_dep = make_cylindrical_stent(
+        n_circ=n_circ,
+        n_axial=1,
+        a=a,
+        b=b,
+        deployment_angle_deg=deployment_angle_deg,
+        branch="waterbomb",
+    )
+    n_verts = len(m_dep.vertices)
+    n_ring = 2 * n_circ
+    mid_lo = n_ring
+    mid_hi = n_ring + n_circ
+    top_lo = mid_hi
+
+    # Topological classification of interior fold edges into the 3 symmetric families
+    is_vert_bnd = np.zeros(len(m_dep.hinges), dtype=np.float64)
+    is_mid_vert = np.zeros(len(m_dep.hinges), dtype=np.float64)
+    is_diag = np.zeros(len(m_dep.hinges), dtype=np.float64)
+    for idx, (_, j, k, _) in enumerate(m_dep.hinges):
+        lo, hi = (int(j), int(k)) if j < k else (int(k), int(j))
+        if lo < n_ring and hi >= top_lo:
+            is_vert_bnd[idx] = 1.0
+        elif mid_lo <= lo < mid_hi or mid_lo <= hi < mid_hi:
+            v_ring = hi if mid_lo <= lo < mid_hi else lo
+            local_idx = v_ring - top_lo if v_ring >= top_lo else v_ring
+            if local_idx % 2 == 1:
+                is_mid_vert[idx] = 1.0
+            else:
+                is_diag[idx] = 1.0
+        else:
+            raise RuntimeError(f"Unexpected interior hinge edge ({lo}, {hi}) on waterbomb stent.")
+    assert np.allclose(is_vert_bnd + is_mid_vert + is_diag, 1.0)
+
+    q_ref = jnp.asarray(m_dep.vertices, dtype=jnp.float64)
+    com_ref = jnp.mean(q_ref, axis=0)
+    bars_j = jnp.asarray(m_dep.bars, dtype=jnp.int32)
+    l0_j = jnp.asarray(m_dep.bar_rest_lengths, dtype=jnp.float64)
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
+    phi_dep = dihedral_angles(q_ref, hinges_j)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    m_mid_j = jnp.asarray(is_mid_vert, dtype=jnp.float64)
+    m_diag_j = jnp.asarray(is_diag, dtype=jnp.float64)
+    m_vert_j = jnp.asarray(is_vert_bnd, dtype=jnp.float64)
+    vert_mask_np = is_vert_bnd > 0.5
+
+    def constraint_fn(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        del theta
+        q = q_flat.reshape((n_verts, 3))
+        diff = q[bars_j[:, 1]] - q[bars_j[:, 0]]
+        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - l0_j * l0_j)
+        trans = jnp.mean(q - q_ref, axis=0)
+        rot = jnp.mean(jnp.cross(q_ref - com_ref, q - q_ref), axis=0)
+        return jnp.concatenate([bar_c, trans, rot], axis=0)
+
+    def potential_theta(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        rest_a = phi_dep + theta[0] * m_mid_j + theta[1] * m_diag_j + theta[2] * m_vert_j
+        u = hinge_energy(q, hinges_j, rest_a, k_hinge_j)
+        if kappa > 0.0:
+            u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+        return u
+
+    def loss_fn(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        r_sq = q[:, 0] ** 2 + q[:, 1] ** 2
+        return jnp.mean(r_sq) + actuation_reg * jnp.sum(theta * theta)
+
+    r0 = np.linalg.norm(m_dep.vertices[:, :2], axis=-1)
+    r_rms_dep = float(np.sqrt(np.mean(r0 * r0)))
+    r_max_dep = float(np.max(r0))
+    r_in_dep = float(np.min(r0))
+    min_d_dep = float(min_panel_distance(q_ref, pairs))
+
+    theta = jnp.array([-0.2, 0.2, -0.2], dtype=jnp.float64)
+    theta_init = np.asarray(theta).copy()
+    eq = solve_constrained_equilibrium(q_ref.reshape(-1), theta, potential_theta, constraint_fn)
+    if not eq.converged:
+        raise RuntimeError(f"Initial stent KKT equilibrium failed to converge (|c|={eq.constraint_residual:.2e}).")
+
+    optimizer = optax.chain(optax.clip_by_global_norm(3.0), optax.adam(learning_rate=learning_rate))
+    opt_state = optimizer.init(theta)
+
+    thetas_hist: List[np.ndarray] = []
+    losses_hist: List[float] = []
+    gnorms_hist: List[float] = []
+    metrics_hist: List[Dict[str, float]] = []
+    traj_frames: List[np.ndarray] = [m_dep.vertices.copy()]
+
+    max_c_seen = eq.constraint_residual
+    max_stat_seen = eq.stationarity_residual
+
+    for step in range(n_opt_steps):
+        grad_total = implicit_equilibrium_grad(
+            eq.q_star, eq.lam_star, theta, potential_theta, constraint_fn, loss_fn
+        )
+        loss_val = float(loss_fn(eq.q_star, theta))
+        gnorm = float(jnp.linalg.norm(grad_total))
+
+        q3 = np.asarray(eq.q_star).reshape((n_verts, 3))
+        r_cur = np.linalg.norm(q3[:, :2], axis=-1)
+        r_rms_cur = float(np.sqrt(np.mean(r_cur * r_cur)))
+        r_max_cur = float(np.max(r_cur))
+        r_in_cur = float(np.min(r_cur))
+        min_d_cur = float(min_panel_distance(jnp.asarray(q3), pairs))
+        vert_phi = float(np.mean(np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(q3), hinges_j))[vert_mask_np])))
+
+        thetas_hist.append(np.asarray(theta).copy())
+        losses_hist.append(loss_val)
+        gnorms_hist.append(gnorm)
+        metrics_hist.append(
+            {
+                "r_rms": r_rms_cur,
+                "r_max": r_max_cur,
+                "r_in": r_in_cur,
+                "min_d": min_d_cur,
+                "vert_phi_deg": vert_phi,
+                "max_c": eq.constraint_residual,
+                "max_stat": eq.stationarity_residual,
+            }
+        )
+        traj_frames.append(q3.copy())
+        max_c_seen = max(max_c_seen, eq.constraint_residual)
+        max_stat_seen = max(max_stat_seen, eq.stationarity_residual)
+
+        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
+            print(
+                f"[STENT-IFT {name:20s} step {step:2d}] r_max={r_max_cur:.4f} r_rms={r_rms_cur:.4f} "
+                f"r_in={r_in_cur:.4f} min_d={min_d_cur:.4f} phi_v={vert_phi:+.1f}deg |c|={eq.constraint_residual:.1e}"
+            )
+
+        updates, opt_state = optimizer.update(grad_total, opt_state, theta)
+        step_scale = 1.0
+        for _ in range(6):
+            th_try = jnp.clip(optax.apply_updates(theta, updates * step_scale), -1.8, 1.8)
+            eq_try = solve_constrained_equilibrium(eq.q_star, th_try, potential_theta, constraint_fn)
+            if eq_try.converged:
+                theta, eq = th_try, eq_try
+                break
+            step_scale *= 0.5
+        else:
+            break
+
+    q_final = np.asarray(eq.q_star).reshape((n_verts, 3))
+    r_final = np.linalg.norm(q_final[:, :2], axis=-1)
+    r_rms_f = float(np.sqrt(np.mean(r_final * r_final)))
+    r_max_f = float(np.max(r_final))
+    r_in_f = float(np.min(r_final))
+    min_d_f = float(min_panel_distance(jnp.asarray(q_final), pairs))
+    vert_phi_f = float(
+        np.mean(np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(q_final), hinges_j))[vert_mask_np]))
+    )
+    area_comp_pct = float(100.0 * (1.0 - (r_max_f / r_max_dep) ** 2))
+    min_d_opt = min(min(m["min_d"] for m in metrics_hist), min_d_f)
+    max_c_seen = max(max_c_seen, eq.constraint_residual)
+    max_stat_seen = max(max_stat_seen, eq.stationarity_residual)
+    traj_frames.append(q_final.copy())
+
+    return StentThicknessDesignResult(
+        name=name,
+        n_circ=int(n_circ),
+        thickness=float(thickness),
+        kappa=float(kappa),
+        theta_init=theta_init,
+        theta_opt=np.asarray(theta).copy(),
+        q_dep=m_dep.vertices.copy(),
+        q_crimped=q_final,
+        q_trajectory=np.stack(traj_frames, axis=0),
+        r_rms_dep=r_rms_dep,
+        r_rms_crimped=r_rms_f,
+        r_max_dep=r_max_dep,
+        r_max_crimped=r_max_f,
+        r_in_dep=r_in_dep,
+        r_in_crimped=r_in_f,
+        area_compaction_pct=area_comp_pct,
+        min_panel_distance_dep=min_d_dep,
+        min_panel_distance_crimped=min_d_f,
+        min_panel_distance_during_opt=min_d_opt,
+        vert_dihedral_deg_crimped=vert_phi_f,
+        max_constraint_residual=max_c_seen,
+        max_stationarity_residual=max_stat_seen,
+        history=InverseDesignHistory(thetas_hist, losses_hist, gnorms_hist, metrics_hist),
+    )
+
+
+def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[str, object]:
+    """Run full Phase 5 inverse-design experiments and export SVG, STL, and Plotly HTML files."""
+    import json
+    from pathlib import Path as _Path
+
+    from manifold_chmc.eval.visualize import (
+        plot_benchmark_summary,
+        plot_folding_animation_3d,
+        plot_origami_mesh_3d,
+    )
+    from manifold_chmc.geometry import (
+        export_stl_mesh,
+        export_svg_pattern,
+        make_cylindrical_stent,
+        make_miura_ori_tessellation,
+    )
+
+    out = _Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    # 1. Thermodynamic Free-Energy Inverse Design (PT-CHMC + optax)
+    fe_res = optimize_kresling_free_energy(
+        target_prob_col=0.80,
+        n_opt_steps=10,
+        learning_rate=0.05,
+        n_chains=6,
+        n_rounds=180,
+        burn_in_rounds=50,
+        seed=seed,
+        verbose=True,
+    )
+
+    # 2. Zero-Thickness vs. Finite-Thickness IFT Inverse Design (optax + exact KKT adjoint)
+    ift_zero = optimize_kresling_thickness_ift(
+        thickness=0.16, kappa=0.0, n_opt_steps=30, name="zero_thickness", verbose=True
+    )
+    ift_thick = optimize_kresling_thickness_ift(
+        thickness=0.16, kappa=500.0, n_opt_steps=30, name="finite_thickness", verbose=True
+    )
+
+    # 2b. Deployable Cylindrical Waterbomb Stent: Zero- vs. Finite-Thickness IFT Crimping
+    stent_zero = optimize_stent_thickness_ift(
+        thickness=0.25, kappa=0.0, n_circ=4, deployment_angle_deg=35.0,
+        n_opt_steps=25, name="stent_zero_thickness", verbose=True,
+    )
+    stent_thick = optimize_stent_thickness_ift(
+        thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0,
+        n_opt_steps=25, name="stent_finite_thickness", verbose=True,
+    )
+
+    # 3. Export printable .svg cut-fold patterns and watertight solid .stl meshes
+    base_kresling = make_kresling_cell(n_sides=4, radius=1.0, height=1.55, twist_deg=20.0)
+    miura_2x2 = make_miura_ori_tessellation(2, 2, fold_angle_deg=35.0)
+    stent_pl = make_cylindrical_stent(n_circ=6, n_axial=2, deployment_angle_deg=35.0, branch="pleated")
+    stent_wb = make_cylindrical_stent(n_circ=6, n_axial=1, deployment_angle_deg=35.0, branch="waterbomb")
+    stent_wb4 = make_cylindrical_stent(n_circ=4, n_axial=1, deployment_angle_deg=35.0, branch="waterbomb")
+
+    svg_files = {
+        "kresling_zero_thickness": export_svg_pattern(
+            base_kresling, out / "kresling_zero_thickness.svg", q=ift_zero.q_dep,
+            title=f"Zero-Thickness IFT Baseline (Self-Intersects, d_col={ift_zero.min_panel_distance_col:.3f})",
+        ),
+        "kresling_finite_thickness": export_svg_pattern(
+            base_kresling, out / "kresling_finite_thickness.svg", q=ift_thick.q_dep,
+            title=f"Finite-Thickness IPC+IFT Design (Snaps Cleanly, d_col={ift_thick.min_panel_distance_col:.3f})",
+        ),
+        "miura_2x2": export_svg_pattern(
+            miura_2x2, out / "miura_ori_2x2.svg", title="Miura-ori 2x2 Tessellation"
+        ),
+        "stent_waterbomb": export_svg_pattern(
+            stent_wb, out / "cylindrical_stent_waterbomb.svg", title="Cylindrical Waterbomb Stent"
+        ),
+        "stent_ift_finite": export_svg_pattern(
+            stent_wb4, out / "stent_ift_finite.svg", q=stent_thick.q_crimped,
+            title=f"Finite-Thickness IPC+IFT Stent (Area -{stent_thick.area_compaction_pct:.1f}%, d={stent_thick.min_panel_distance_crimped:.3f})",
+        ),
+    }
+
+    stl_files = {
+        "kresling_zero_dep": export_stl_mesh(
+            base_kresling, out / "kresling_zero_deployed.stl", q=ift_zero.q_dep, panel_thickness=0.04
+        ),
+        "kresling_zero_col": export_stl_mesh(
+            base_kresling, out / "kresling_zero_collapsed.stl", q=ift_zero.q_col, panel_thickness=0.04
+        ),
+        "kresling_finite_dep": export_stl_mesh(
+            base_kresling, out / "kresling_finite_deployed.stl", q=ift_thick.q_dep, panel_thickness=0.04
+        ),
+        "kresling_finite_col": export_stl_mesh(
+            base_kresling, out / "kresling_finite_collapsed.stl", q=ift_thick.q_col, panel_thickness=0.04
+        ),
+        "miura_2x2": export_stl_mesh(miura_2x2, out / "miura_ori_2x2.stl", panel_thickness=0.04),
+        "stent_pleated": export_stl_mesh(stent_pl, out / "cylindrical_stent_pleated.stl", panel_thickness=0.04),
+        "stent_waterbomb": export_stl_mesh(stent_wb, out / "cylindrical_stent_waterbomb.stl", panel_thickness=0.04),
+        "stent_ift_zero": export_stl_mesh(
+            stent_wb4, out / "stent_ift_zero.stl", q=stent_zero.q_crimped, panel_thickness=0.04
+        ),
+        "stent_ift_finite": export_stl_mesh(
+            stent_wb4, out / "stent_ift_finite.stl", q=stent_thick.q_crimped, panel_thickness=0.04
+        ),
+    }
+
+    # 4. Interactive Plotly 3D visualizations & folding animations
+    cold_chain = np.asarray(fe_res.final_pt_stats.samples[0, 50::2, -1, :])
+    plot_folding_animation_3d(
+        base_kresling,
+        cold_chain,
+        title="Programmed Kresling PT-CHMC Snapping Trajectory (Target P_col = 0.80)",
+        save_html=out / "kresling_pt_snapping.html",
+    )
+    stent_angles = np.linspace(15.0, 75.0, 25)
+    stent_traj = np.stack(
+        [make_cylindrical_stent(6, 2, deployment_angle_deg=float(a), branch="pleated").vertices for a in stent_angles],
+        axis=0,
+    )
+    plot_folding_animation_3d(
+        stent_pl,
+        stent_traj,
+        frame_labels=[f"{a:.1f} deg" for a in stent_angles],
+        title="Deployable Cylindrical Waterbomb Stent (15 -> 75 deg)",
+        save_html=out / "cylindrical_stent_deployment.html",
+    )
+    plot_folding_animation_3d(
+        stent_wb4,
+        stent_thick.q_trajectory,
+        frame_labels=["deployed"] + [f"opt {i}" for i in range(len(stent_thick.q_trajectory) - 2)] + ["crimped"],
+        title="Finite-Thickness IPC+IFT Cylindrical Stent Crimping Trajectory",
+        save_html=out / "stent_ift_deployment.html",
+    )
+    plot_origami_mesh_3d(
+        base_kresling,
+        q=ift_thick.q_col,
+        title="Finite-Thickness IPC+IFT Optimized Kresling (Collapsed Equilibrium)",
+        save_html=out / "kresling_finite_collapsed_3d.html",
+    )
+
+    p4_json = _Path("docs/phase4_benchmarks.json")
+    if p4_json.exists():
+        plot_benchmark_summary(p4_json, save_html=out / "phase4_benchmark_summary.html")
+
+    def _hist_dict(h: InverseDesignHistory) -> Dict[str, object]:
+        return {
+            "thetas": [t.tolist() for t in h.thetas],
+            "losses": [float(x) for x in h.losses],
+            "grad_norms": [float(x) for x in h.grad_norms],
+            "metrics": h.metrics,
+        }
+
+    stent_summary = {
+        "stent_ift_zero": {
+            "n_circ": stent_zero.n_circ,
+            "thickness": stent_zero.thickness,
+            "kappa": stent_zero.kappa,
+            "r_rms_dep": stent_zero.r_rms_dep,
+            "r_rms_crimped": stent_zero.r_rms_crimped,
+            "r_max_dep": stent_zero.r_max_dep,
+            "r_max_crimped": stent_zero.r_max_crimped,
+            "r_in_dep": stent_zero.r_in_dep,
+            "r_in_crimped": stent_zero.r_in_crimped,
+            "area_compaction_pct": stent_zero.area_compaction_pct,
+            "min_panel_distance_dep": stent_zero.min_panel_distance_dep,
+            "min_panel_distance_crimped": stent_zero.min_panel_distance_crimped,
+            "min_panel_distance_during_opt": stent_zero.min_panel_distance_during_opt,
+            "vert_dihedral_deg_crimped": stent_zero.vert_dihedral_deg_crimped,
+            "max_constraint_residual": stent_zero.max_constraint_residual,
+            "max_stationarity_residual": stent_zero.max_stationarity_residual,
+            "theta_opt": stent_zero.theta_opt.tolist(),
+            "history": _hist_dict(stent_zero.history),
+        },
+        "stent_ift_finite": {
+            "n_circ": stent_thick.n_circ,
+            "thickness": stent_thick.thickness,
+            "kappa": stent_thick.kappa,
+            "r_rms_dep": stent_thick.r_rms_dep,
+            "r_rms_crimped": stent_thick.r_rms_crimped,
+            "r_max_dep": stent_thick.r_max_dep,
+            "r_max_crimped": stent_thick.r_max_crimped,
+            "r_in_dep": stent_thick.r_in_dep,
+            "r_in_crimped": stent_thick.r_in_crimped,
+            "area_compaction_pct": stent_thick.area_compaction_pct,
+            "min_panel_distance_dep": stent_thick.min_panel_distance_dep,
+            "min_panel_distance_crimped": stent_thick.min_panel_distance_crimped,
+            "min_panel_distance_during_opt": stent_thick.min_panel_distance_during_opt,
+            "vert_dihedral_deg_crimped": stent_thick.vert_dihedral_deg_crimped,
+            "max_constraint_residual": stent_thick.max_constraint_residual,
+            "max_stationarity_residual": stent_thick.max_stationarity_residual,
+            "theta_opt": stent_thick.theta_opt.tolist(),
+            "history": _hist_dict(stent_thick.history),
+        },
+    }
+    (out / "stent_design_results.json").write_text(json.dumps(stent_summary, indent=2) + "\n", encoding="utf-8")
+
+    summary: Dict[str, object] = {
+        "free_energy_design": {
+            "target_prob_col": fe_res.target_prob_b,
+            "init_prob_col": fe_res.init_prob_b,
+            "final_prob_col": fe_res.final_prob_b,
+            "theta_init": fe_res.theta_init.tolist(),
+            "theta_opt": fe_res.theta_opt.tolist(),
+            "final_min_panel_distance": fe_res.final_min_panel_distance,
+            "max_constraint_residual": float(fe_res.final_pt_stats.max_constraint_residual),
+            "max_tangent_residual": float(fe_res.final_pt_stats.max_tangent_residual),
+            "history": _hist_dict(fe_res.history),
+        },
+        "ift_zero_thickness": {
+            "stroke": ift_zero.stroke,
+            "energy_gap": ift_zero.energy_gap,
+            "min_panel_distance_dep": ift_zero.min_panel_distance_dep,
+            "min_panel_distance_col": ift_zero.min_panel_distance_col,
+            "min_panel_distance_during_opt": min(m["min_d_col"] for m in ift_zero.history.metrics),
+            "max_constraint_residual": ift_zero.max_constraint_residual,
+            "theta_opt": ift_zero.theta_opt.tolist(),
+            "history": _hist_dict(ift_zero.history),
+        },
+        "ift_finite_thickness": {
+            "thickness": ift_thick.thickness,
+            "kappa": ift_thick.kappa,
+            "stroke": ift_thick.stroke,
+            "energy_gap": ift_thick.energy_gap,
+            "min_panel_distance_dep": ift_thick.min_panel_distance_dep,
+            "min_panel_distance_col": ift_thick.min_panel_distance_col,
+            "min_panel_distance_during_opt": min(m["min_d_col"] for m in ift_thick.history.metrics),
+            "max_constraint_residual": ift_thick.max_constraint_residual,
+            "theta_opt": ift_thick.theta_opt.tolist(),
+            "history": _hist_dict(ift_thick.history),
+        },
+        **stent_summary,
+        "svg_exports": {
+            k: {
+                "path": str(v.path),
+                "width_mm": round(v.width_mm, 2),
+                "height_mm": round(v.height_mm, 2),
+                "n_cut": v.n_cut_edges,
+                "n_mountain": v.n_mountain_edges,
+                "n_valley": v.n_valley_edges,
+                "n_glue_tabs": v.n_glue_tabs,
+                "max_length_error": v.max_length_error,
+            }
+            for k, v in svg_files.items()
+        },
+        "stl_exports": {
+            k: {
+                "path": str(v.path),
+                "n_faces": v.n_faces,
+                "is_watertight": v.is_watertight,
+                "volume_mm3": round(v.volume_mm3, 2),
+            }
+            for k, v in stl_files.items()
+        },
+    }
+    (out / "phase5_results.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+if __name__ == "__main__":
+    import argparse
+
+    jax.config.update("jax_enable_x64", True)
+    parser = argparse.ArgumentParser(description="Run manifold-chmc Phase 5 inverse design & export pipeline.")
+    parser.add_argument("--out-dir", type=str, default="exports")
+    parser.add_argument("--seed", type=int, default=0)
+    cli_args = parser.parse_args()
+    run_phase5_pipeline(out_dir=cli_args.out_dir, seed=cli_args.seed)

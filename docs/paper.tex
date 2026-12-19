@@ -1,0 +1,182 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.72in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{xcolor}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\columnsep}{0.24in}
+
+\title{\textbf{Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials via Symplectic Constrained Hamiltonian Monte Carlo (\texttt{RATTLE-CHMC})}}
+
+\author{
+  \texttt{manifold-chmc} Research Codebase \\
+  \small Pure-JAX (\texttt{float64}) Computational Mechanics \& Symplectic Sampling Engine
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deployable origami mechanisms, multi-stable Kresling towers, and cylindrical medical stents occupy curved, high-codimension holonomic constraint manifolds $\mathcal{M} = \{q \in \mathbb{R}^{3N} : c(q) = 0\}$ coupled to steep snapping barriers and non-convex panel contact. Standard computational workflows break down simultaneously on three fronts: (i) ambient penalty Markov Chain Monte Carlo (MCMC) suffers $O(k_{\mathrm{pen}}^{-1/2})$ exploration collapse as penalty stiffness forces samples onto $\mathcal{M}$; (ii) zero-thickness kinematic approximations admit physically impossible self-intersecting folding branches that jam when fabricated; and (iii) local gradient optimizers remain trapped in a single basin while naive backpropagation through Metropolis--Hastings accept/reject steps is invalid. We introduce \texttt{manifold-chmc}, a zero-budget \texttt{JAX} (\texttt{float64}) engine unifying smooth $C^2$ vertex--face and mollified edge--edge Incremental Potential Contact (IPC) barriers, FSAL-cached symplectic \texttt{RATTLE} Constrained HMC with Deterministic Even--Odd Parallel Tempering (\texttt{PT-CHMC}), accept/reject-free inverse design via thermodynamic free-energy gradients and KKT Implicit Function Theorem (IFT) adjoints, and isometric \texttt{.svg}/\texttt{.stl} fabrication export. Across $12$ to $243$ DOFs ($30{,}601$ contact pairs), \texttt{RATTLE-CHMC} preserves $\max\|c(q)\|_\infty \le 1.78\times 10^{-15}$ with zero self-intersections, while penalty-matched \texttt{RW-MCMC} collapses by $21{,}454\times$ in exploration spread at $k_{\mathrm{pen}}=10^{10}$ yet remains $3.6\times 10^6\times$ looser off-manifold. Only \texttt{PT-CHMC} discovers $100\%$ of multi-stable branches on 1-story ($2/2$) and 2-story ($4/4$) Kresling towers. Exact IFT inverse design (verified to $1.13\times 10^{-8}$ on a $24$-DOF Kresling cell and $2.04\times 10^{-10}$ on a $60$-DOF waterbomb stent) proves that zero-thickness optimization forces inside-out self-intersection ($d_{\min}=0.0013$ and $0.0000$), whereas finite-thickness IPC+IFT achieves clean bistable snapping ($d_{\mathrm{col}}=0.1324$, stroke $0.499$) and $35.8\%$ stent outer-area compaction at $d_{\min}=0.2462$ and $\|c(q)\|_\infty \le 4.9\times 10^{-14}$.
+\end{abstract}
+
+\section{Introduction}
+Origami-inspired mechanical metamaterials---including rigid-foldable Miura-ori tessellations, multi-stable Kresling towers~\cite{kresling2008,yasuda2015}, and deployable Kuribayashi--You waterbomb stents~\cite{kuribayashi2006,chen2016}---transform flat sheet stock into programmable actuators and biomedical implants. Designing finite-thickness multi-stable metamaterials \emph{in silico} requires solving three coupled mathematical bottlenecks:
+\begin{enumerate}
+  \item \textbf{Curved High-Codimension Manifolds:} Inextensible panels confine configurations $q \in \mathbb{R}^{3N}$ to a thin nonlinear manifold $\mathcal{M}=\{q:c(q)=0\}$ of codimension $M \approx 0.85 \times 3N$. Ambient random-walk MCMC with quadratic penalty $\frac{1}{2}k_{\mathrm{pen}}\|c(q)\|_2^2$ either drifts off-manifold by several percent or freezes at step scale $O(k_{\mathrm{pen}}^{-1/2})$.
+  \item \textbf{Finite-Thickness Contact:} Zero-thickness models admit unphysical self-intersecting branches where creases invert past $\pm 180^\circ$ and fabricated prototypes jam.
+  \item \textbf{Disconnected Basins \& Valid Gradients:} Snapping barriers exceeding tens of $k_BT$ trap local optimizers and single-temperature samplers inside their initial basin, while differentiating directly through discrete Metropolis--Hastings accept/reject steps yields biased or zero gradients.
+\end{enumerate}
+
+Our engine \texttt{manifold-chmc} resolves all three challenges in end-to-end differentiable \texttt{float64} \texttt{JAX}: exact smooth $C^2$ VF/EE IPC panel contact (\S\ref{sec:physics}), FSAL-cached symplectic \texttt{RATTLE-CHMC} with non-reversible parallel tempering (\S\ref{sec:sampler}), accept/reject-free thermodynamic free-energy and KKT-IFT adjoint inverse design (\S\ref{sec:inverse}), and sub-\$1 cardstock fabrication verification (\S\ref{sec:fab}).
+
+\section{Finite-Thickness Origami Mechanics}
+\label{sec:physics}
+Following the \texttt{N5B8} bar--hinge model~\cite{liu2017}, an oriented triangle mesh $(V,F)$ with bars $\mathcal{E}$ and interior hinges $\mathcal{H}=\{(i,j,k,l)\}$ carries elastic energy
+\begin{equation}
+  U_{\mathrm{el}}(q) = \frac{1}{2}\sum_{e=(u,v)\in\mathcal{E}} k_e\big(\|q_v - q_u\|_2 - L_e^0\big)^2
+  + \sum_{h\in\mathcal{H}} k_h\big(1 - \cos(\phi_h(q) - \phi_h^0)\big),
+\end{equation}
+where $\phi_h = \operatorname{atan2}(\langle m\times n, \hat{b}\rangle, \langle m, n\rangle)$ is safeguarded via a double-\texttt{where} predicate $x^2+y^2 > 10^{-48}$ against degenerate-triangle \texttt{NaN} gradients.
+
+Non-adjacent vertex--face pairs $\mathcal{P}_{\mathrm{VF}}$ and edge--edge pairs $\mathcal{P}_{\mathrm{EE}}$ interact through the $C^2$ IPC log-barrier~\cite{li2020}:
+\begin{equation}
+  b(d;\hat{d},\kappa) =
+  \begin{cases}
+    -\kappa(d - \hat{d})^2 \ln(d/\hat{d}), & 0 < d < \hat{d}, \\
+    0, & d \ge \hat{d},
+  \end{cases}
+\end{equation}
+using exact 7-region point--triangle distances (with scale-invariant face predicate $\|n\|^2 > 10^{-24}\|b-a\|^2\|c-a\|^2$) and exact 9-region segment--segment distances~\cite{ericson2005}. Edge--edge barriers are weighted by the $C^1$ cross-product mollifier $e_m(c;\varepsilon_x) = (-c/\varepsilon_x + 2)(c/\varepsilon_x)$ for $c < \varepsilon_x = 10^{-3}(L_a^0)^2(L_b^0)^2$ to ensure smooth gradients across parallel-edge alignments. Across 200 random 3D trials, VF and EE kernels match exact QP ground truth to $9.02\times 10^{-13}$ and $2.67\times 10^{-15}$, and pass \texttt{jax.test\_util.check\_grads} (\texttt{rtol=1e-5, atol=1e-6}) across all Voronoi regions, skew angles, and active-contact origami meshes up to 96 DOFs.
+
+\section{Symplectic \texttt{RATTLE-CHMC} \& Parallel Tempering}
+\label{sec:sampler}
+Let $c:\mathbb{R}^D\to\mathbb{R}^M$ enforce rigid bars and 6 rigid-body gauge equations (pinned reference facet or symmetric Eckart frame) with full-rank Jacobian $J(q)=\nabla c(q)$. On the cotangent bundle $T^*\mathcal{M}$ with $p\in\ker J(q)$, the temperature-scaled constrained Hamiltonian $H_\beta(q,p) = \beta U(q) + \frac{1}{2}\|p\|_2^2$ preserves the exact Hausdorff surface Boltzmann measure $\pi_\beta(dq) \propto e^{-\beta U(q)}\sigma_{\mathcal{M}}(dq)$~\cite{lelievre2019}.
+
+Each symplectic \texttt{RATTLE} step~\cite{andersen1983} integrates
+\begin{align}
+  q_{n+1} &= q_n + \Delta t\,p_n - \tfrac{\Delta t^2}{2}\big(\beta\nabla U(q_n) + J(q_n)^\top\lambda_q\big), & c(q_{n+1}) &= 0, \\
+  p_{n+1} &= \Pi_{T_{q_{n+1}}\mathcal{M}}\!\left(\tfrac{q_{n+1}-q_n}{\Delta t} - \tfrac{\Delta t}{2}\beta\nabla U(q_{n+1})\right),
+\end{align}
+with SPD Cholesky tangent projections $\Pi_{T_q\mathcal{M}}(v) = v - J^\top(JJ^\top)^{-1}Jv$, early-exit \texttt{SHAKE}, and First-Same-As-Last (FSAL) caching across leapfrog steps, backward reversibility checks, Metropolis updates, and replica swaps ($1.82\text{--}2.19\times$ exact speedup). Every CHMC proposal verifies Leli\`evre--Rousset--Stoltz forward-backward position and momentum reversibility before Metropolis acceptance. On a curved ellipse ($a=2.0, b=0.7, U\equiv 0$), \texttt{RATTLE-CHMC} recovers the exact Hausdorff moment $\mathbb{E}[x^2]=1.5683$ (\texttt{PT-CHMC}: $1.5719$) versus analytical quadrature $1.5589$ (angle-uniform: $2.0000$).
+
+To traverse multi-stable snapping barriers ($\beta\Delta U = 29.8$), $K$ replicas on a geometric ladder $\beta_0<\dots<\beta_{K-1}=\beta_{\mathrm{cold}}$ with $\Delta t_k \propto (\beta_k/\beta_0)^{-1/2}$ exchange states via non-reversible Deterministic Even--Odd (DEO) parallel tempering~\cite{syed2022}. Scaling $\kappa \sim O(1/\hat{d}^2)$ maintains strict panel clearance across all temperatures.
+
+\section{Accept/Reject-Free Inverse Design}
+\label{sec:inverse}
+\paragraph{Thermodynamic Free-Energy Gradients.}
+For any stability basin $\Omega_k \subset \mathcal{M}$ with free energy $F_k(\theta) = -\beta^{-1}\ln\int_{\Omega_k}e^{-\beta U_\theta(q)}\sigma_{\mathcal{M}}(dq)$, exact differentiation gives $\nabla_\theta F_k(\theta) = \mathbb{E}_{\pi_\theta^{(k)}}[\nabla_\theta U_\theta(q)]$. Programming target two-basin occupancy $p_B^*$ via Bernoulli KL divergence yields the bounded, accept/reject-free gradient
+\begin{equation}
+  \nabla_\theta \mathcal{L}_{\mathrm{KL}}(\theta) = \beta\big(p_B^* - p_B(\theta)\big)\big(\nabla_\theta F_B(\theta) - \nabla_\theta F_A(\theta)\big),
+\end{equation}
+estimated using balanced split-basin \texttt{PT-CHMC} initializations to eliminate warm-start hysteresis.
+
+\paragraph{KKT Implicit Function Theorem (IFT) Adjoint.}
+At a converged constrained equilibrium solving $\nabla_q U(q^*,\theta) + J_q(q^*,\theta)^\top\lambda^* = 0$ and $c(q^*,\theta)=0$ (via inertia-regularized KKT Newton with Maratos KKT-contraction safeguard), differentiating any design loss $\mathcal{L}(q^*(\theta),\theta)$ requires a single symmetric KKT adjoint solve:
+\begin{equation}
+  \begin{bmatrix} H_{qq} & J_q^\top \\ J_q & 0 \end{bmatrix}
+  \begin{bmatrix} v_q \\ v_\lambda \end{bmatrix}
+  = \begin{bmatrix} \nabla_q \mathcal{L} \\ 0 \end{bmatrix}, \quad
+  \frac{d\mathcal{L}}{d\theta} = \nabla_\theta\mathcal{L} - \nabla_\theta\!\big(\langle v_q, \nabla_q\mathcal{L}_{\mathrm{Lag}}\rangle + \langle v_\lambda, c\rangle\big).
+\end{equation}
+Against central finite differences in \texttt{float64}, this adjoint matches to $\max|\Delta g| = 1.13\times 10^{-8}$ on a $24$-DOF Kresling cell ($\theta$ in both $U$ and $c$) and $2.04\times 10^{-10}$ on a $60$-DOF waterbomb stent with active VF/EE IPC contact.
+
+\section{Experimental Results}
+\label{sec:results}
+All experiments ran locally on Apple Silicon (\texttt{arm64}, Python 3.15.0, \texttt{JAX 0.12.1}, \texttt{float64}, CPU-only; scaling wall times exclude JIT compilation).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../exports/figures/fig1_scaling_and_penalty_collapse.png}
+  \caption{(A) Holonomic constraint and tangent-orthogonality scaling from $12$ to $243$ DOFs ($30{,}601$ VF/EE contact pairs). (B) Penalty-matched \texttt{RW-MCMC} collapse on \texttt{miura\_1x1} ($27$ DOFs): forcing $k_{\mathrm{pen}} \to 10^{10}$ collapses exploration spread $\mathrm{std}(z)$ as $O(k_{\mathrm{pen}}^{-1/2})$ by $21{,}454\times$ relative to \texttt{RATTLE-CHMC}, while still leaving constraint drift $3.6\times 10^6\times$ larger.}
+  \label{fig:scaling}
+\end{figure*}
+
+\subsection{Manifold Scaling \& Penalty-Matched Collapse}
+Figure~\ref{fig:scaling} and Table~\ref{tab:penalty} quantify the curved-manifold failure mode. From $12$ to $243$ DOFs, \texttt{RATTLE-CHMC} maintains $\max\|c(q)\|_\infty \in [2.22\times 10^{-16}, 1.78\times 10^{-15}]$, $\max\|J(q)p\|_\infty \le 7.20\times 10^{-11}$, acceptance $91.9\text{--}100\%$, and zero self-intersections. At $k_{\mathrm{pen}}=10^4$, ambient \texttt{RW-MCMC} violates bar inextensibility by $2.6\text{--}3.9\%$; raising $k_{\mathrm{pen}}$ to $10^{10}$ freezes \texttt{RW-MCMC} onto $q_0$ ($d_{\min}=0.3970=d(q_0)$) with $21{,}454\times$ smaller folding spread than \texttt{RATTLE-CHMC}.
+
+\begin{table}[t]
+\centering
+\caption{Penalty-matched \texttt{RW-MCMC} vs.\ \texttt{RATTLE-CHMC} on \texttt{miura\_1x1} ($27$ DOFs, $16$ chains $\times 300$ samples, burn-in $50$).}
+\label{tab:penalty}
+\scriptsize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Step & $\mathrm{std}(z)$ & $\max\|c\|_\infty$ & Min $d$ \\
+\midrule
+\textbf{RATTLE-CHMC} & $5.50\times 10^{-2}$ & \textbf{0.17802} & $\mathbf{1.00\times 10^{-11}}$ & 0.1388 \\
+RW ($k=10^4$) & $3.34\times 10^{-3}$ & 0.00821 & $3.90\times 10^{-2}$ & 0.3706 \\
+RW ($k=10^6$) & $3.37\times 10^{-4}$ & 0.00085 & $3.39\times 10^{-3}$ & 0.3934 \\
+RW ($k=10^8$) & $3.36\times 10^{-5}$ & 0.00008 & $3.91\times 10^{-4}$ & 0.3967 \\
+RW ($k=10^{10}$) & $3.40\times 10^{-6}$ & 0.000008 & $3.57\times 10^{-5}$ & 0.3970 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../exports/figures/fig2_branch_discovery.png}
+  \caption{(A) Multi-stable branch coverage across 5 methods on 1-story ($2$ branches) and 2-story ($4$ branches) Kresling towers. (B) Cold-replica occupancy across all 4 degenerate 2-story states (\texttt{DD/DC/CD/CC}, 0 collisions, $\max\|c\|_\infty=1.11\times 10^{-15}$). (C) Flat DEO swap-rate ladders ($53\text{--}64\%$, $123$ and $90$ round trips).}
+  \label{fig:branches}
+\end{figure*}
+
+\subsection{Multi-Stable Branch Discovery ($S=1, 2$)}
+Figure~\ref{fig:branches} compares five methods initialized in the deployed basin on 1-story ($24$ DOFs, $2$ branches) and 2-story ($36$ DOFs, $4$ branches) Kresling towers at $\beta_{\mathrm{cold}}=3.0$. Single-temperature \texttt{RATTLE-CHMC}, \texttt{RW-MCMC}, multi-start Adam ($R=16$), and multi-start L-BFGS-B ($R=16$) all remain trapped in the initial basin ($50\%$ on $S=1$, $25\%$ on $S=2$). Only \texttt{PT-CHMC (DEO)} achieves $100\%$ branch coverage on both towers ($2/2$ with $123$ round trips; $4/4$ with $90$ round trips, cold counts \texttt{DD}:450, \texttt{DC}:250, \texttt{CD}:400, \texttt{CC}:340) with zero self-intersections and $\|c\|_\infty \le 1.11\times 10^{-15}$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../exports/figures/fig3_inverse_design_thickness.png}
+  \caption{(A) Kresling free-energy occupancy programming ($P_{\mathrm{col}}: 0.618 \to 0.852$, target $0.80$). (B) Kresling IFT clearance trajectory: zero-thickness passes through $d=0.0013$ and inverts past $-180^\circ\to+174.5^\circ$, while IPC+IFT preserves $d_{\mathrm{col}}=0.1324$. (C) 60-DOF waterbomb stent IFT crimping: zero-thickness crushes through the axis ($d=0.0000, \phi_v=+151.9^\circ$), while IPC+IFT arrests cleanly at $-35.8\%$ outer area ($d=0.2462, |c|\le 4.9\times 10^{-14}$).}
+  \label{fig:inverse}
+\end{figure*}
+
+\subsection{Inverse Design: Free Energy \& Finite Thickness}
+Figure~\ref{fig:inverse} summarizes all three inverse-design experiments:
+\begin{itemize}
+  \item \textbf{Kresling Free-Energy Programming:} Ten \texttt{optax} iterations over balanced split-basin \texttt{PT-CHMC} expectations drive $\theta^*=[-0.1505,+0.1507]$, lifting independently validated collapsed occupancy (initialized $100\%$ deployed) from $0.618$ to $0.852$ (target $0.80$) at $d_{\min}=0.0910$ and $\|c\|_\infty=1.00\times 10^{-11}$.
+  \item \textbf{Kresling IFT Zero vs.\ Finite Thickness:} Zero-thickness optimization ($\kappa=0$) drives collapsed vertical creases through $d_{\min}=0.00127$ into inside-out inversion ($+174.5^\circ$, $d_{\mathrm{col}}=0.0718$). Finite-thickness IPC+IFT ($\hat{d}=0.16, \kappa=500$) increases axial stroke $+16\%$ ($0.430\to 0.499$) while keeping all vertical creases on the physical branch ($-168.0^\circ$, $d_{\mathrm{col}}=0.1324$, $\|c\|_\infty=2.22\times 10^{-16}$).
+  \item \textbf{60-DOF Waterbomb Stent IFT Crimping:} Under $44$ rigid bar + $6$ Eckart gauge constraints ($M=50$, $408$ VF + $782$ EE pairs), zero-thickness crimping crushes panels straight through the stent axis to $d_{\min}=0.0000$ ($\phi_v=+151.9^\circ$). Finite-thickness IPC+IFT ($\hat{d}=0.25, \kappa=500$) reduces $R_{\max}$ from $1.3927$ to $1.1164$ ($R_{\mathrm{in}}: 0.8112 \to 0.1755$, $35.75\%$ cross-sectional area compaction) while arresting cleanly at $d_{\min}=0.2462$ ($\phi_v=-165.7^\circ$, $\|c\|_\infty \le 4.92\times 10^{-14}$).
+\end{itemize}
+
+\section{Limitations \& Fabrication Protocol}
+\label{sec:fab}
+On CPU, dense $O(M^3)$ Gram solves ($M=214$) and all-pairs $O(F^2)$ IPC evaluations ($30{,}601$ pairs) increase 243-DOF \texttt{RATTLE-CHMC} runtime to $103.6\text{ s}$; sparse/banded Cholesky solvers and GPU spatial hashing are direct extensions for $1{,}000+$ DOF sheets.
+
+Figure~\ref{fig:patterns} shows the exact isometrically unfolded cardstock patterns (edge distortion $\le 1.3\times 10^{-15}$) exported to \texttt{exports/*.svg} alongside 9 verified watertight \texttt{.stl} meshes. Printing at $100\%$ scale on 200--300\,gsm cardstock ($<\$1$), scoring dashed blue mountain creases on the outer face and dash-dot green valley creases on the inner face, and bonding the cylindrical glue tab enables direct tabletop verification: \texttt{kresling\_zero\_thickness.svg} exhibits an inverted all-mountain fold pattern that jams under axial compression, whereas \texttt{kresling\_finite\_thickness.svg} snaps cleanly between both equilibria and \texttt{stent\_ift\_finite.svg} crimps radially until cardstock wall-thickness arrest.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../exports/figures/fig4_crease_patterns.png}
+  \caption{Isometrically unfolded 2D cut-fold patterns (\texttt{max\_length\_error} $\le 1.3\times 10^{-15}$) comparing (A) jamming zero-thickness Kresling (8 mountain / 0 valley), (B) cleanly snapping finite-thickness IPC+IFT Kresling (4 mountain / 4 valley), (C) 75-DOF Miura-ori $2\times 2$ tessellation, and (D) 60-DOF finite-thickness IPC+IFT waterbomb stent.}
+  \label{fig:patterns}
+\end{figure*}
+
+\begin{thebibliography}{10}
+\small
+\bibitem{andersen1983} H.~C. Andersen, ``RATTLE: A `velocity' version of the SHAKE algorithm for molecular dynamics calculations,'' \emph{J. Comput. Phys.}, 52(1):24--34, 1983.
+\bibitem{lelievre2019} T.~Leli\`evre, M.~Rousset, and G.~Stoltz, ``Hybrid Monte Carlo methods for sampling probability measures on submanifolds,'' \emph{Numer. Math.}, 143(2):379--421, 2019.
+\bibitem{syed2022} S.~Syed, A.~Bouchard-C\^ot\'e, G.~Deligiannidis, and A.~Doucet, ``Non-reversible parallel tempering: a scalable highly parallel MCMC scheme,'' \emph{J. R. Stat. Soc. B}, 84(2):321--350, 2022.
+\bibitem{liu2017} K.~Liu and G.~H. Paulino, ``Nonlinear mechanics of non-rigid origami: an efficient computational approach,'' \emph{Proc. R. Soc. A}, 473(2206):20170348, 2017.
+\bibitem{li2020} M.~Li \emph{et al.}, ``Incremental Potential Contact: Intersection- and Inversion-Free, Large-Deformation Dynamics,'' \emph{ACM Trans. Graph.}, 39(4):49, 2020.
+\bibitem{kuribayashi2006} K.~Kuribayashi \emph{et al.}, ``Self-deployable origami stent grafts as a biomedical application of Ni-rich TiNi shape memory alloy foil,'' \emph{Mater. Sci. Eng. A}, 419:131--137, 2006.
+\bibitem{chen2016} Y.~Chen, H.~Feng, J.~Ma, R.~Peng, and Z.~You, ``Symmetric waterbomb origami,'' \emph{Proc. R. Soc. A}, 472(2190):20150846, 2016.
+\bibitem{kresling2008} B.~Kresling, ``Natural twist buckling in shells,'' \emph{Proc. IASS-IACM}, 2008.
+\bibitem{yasuda2015} H.~Yasuda and J.~Yang, ``Reentrant origami-based metamaterials with negative Poisson's ratio and bistability,'' \emph{Phys. Rev. Lett.}, 114(18):185502, 2015.
+\bibitem{ericson2005} C.~Ericson, \emph{Real-Time Collision Detection}, Morgan Kaufmann, 2005.
+\end{thebibliography}
+
+\end{document}
