@@ -231,3 +231,35 @@
   - `RATTLE-CHMC``RW-MCMC``Adam (16 starts)``L-BFGS-B (16 starts)`: all trapped at **`1/8 (12.5%)`** in initial state `DDD`.
 - **Manuscript audit fix:** Corrected the `U_hinge` expression in `docs/paper.md` and `docs/paper.tex` to match the exact wrapped quadratic hinge potential in `src/manifold_chmc/physics/bar_hinge.py` (`0.5 * k_h * wrap(phi - phi_0)^2`)and added `matplotlib>=3.8` to `pyproject.toml` `[project.optional-dependencies].full`.
 - **Verdict:** **32/32 tests passing507 DOFs & 8-branch snapping verified locallypresentation & complete folder guide complete.**
+
+---
+
+## 2026-12-20 — Peer-Review FixesPooled-Bias `ESS_ref``ESJD/s``PT-RW-MCMC`Global `L-BFGS-B` & Same-Thick-Physics Evaluation (Apple Silicon Unified Runs)
+- **Hardware & Environment:** Apple Silicon (`arm64`)macOSPython `3.15.0``JAX 0.12.1``float64`CPU-only (all benchmarks unified on this single machine).
+- **Code Upgrades:**
+  - `src/manifold_chmc/samplers/rattle_chmc.py`: Added `fold_in(step_key1)` state-independent `step_jitter` (with `0 <= step_jitter < 1` validation) across `run_chmc_chains``run_verlet_chmc_chains`and `run_parallel_tempering_chmc` (bit-for-bit backward compatible when `step_jitter = 0.0`).
+  - `src/manifold_chmc/samplers/baselines.py`: Added `run_parallel_tempering_rw_baseline` (vectorized DEO/SEO parallel-tempered ambient RW-MCMC on the exact same `beta` ladder as `PT-CHMC`).
+  - `src/manifold_chmc/eval/benchmarks.py` & `eval/__init__.py`: Added pooled-bias-corrected `compute_reference_ess` (`eff_mse = max(mean_c(err_c) / Merr_pooled)`eliminating the `O(M)` bias floor that gave `M` stuck chains `M×` free ESS) and physical `compute_esjd` (`ESJD/s``rel_var`); wired `near_exact < 0.05` RMS filtering`PT-RW-MCMC (DEO)` (`12` RW steps/swap)and `L-BFGS-B (globalR=64std=0.8)` into `run_branch_coverage_benchmark`.
+  - `src/manifold_chmc/design/inverse.py`: Added non-tautological same-thick-physics evaluators (`evaluate_kresling_under_thick_physics``evaluate_stent_under_thick_physics`) simulating both `theta_zero` and `theta_IPC` inside identical `kappa = 500` VF/EE IPC physics via smooth continuation.
+  - `src/manifold_chmc/eval/figures.py`: Eliminated hardcoded annotations across Figures 1–5 (fixed Fig. 5B dynamic `K`/swap/baseline calloutFig. 1 dynamic orders & `c_ratio`Fig. 2 `PT-RW-MCMC` & `L-BFGS-B R=64` bars + swap ladderFig. 3 same-thick-physics notesFig. 4 "Predicted to Jam / Snap" titlesFig. 5A matched `120`-step dense-vs-Verlet comparison).
+- **Converged Scaling (`12 -> 243` DOFs`8` chains × `1000` samplesburn-in `200``L = 8``step_jitter = 0.2`exact Verlet at `243` DOFs; archived in `docs/phase4_benchmarks.json`):**
+  - `hinge_1` (`12` DOFs): `CHMC` `R-hat = 1.007ESS = 1062.5ESS_ref = 876.2 (2423.1/s)ESJD/s = 164.5wall = 0.362s|c| = 1.00e-11` vs `RW` `R-hat = 2.890ESS_ref = 1.80 (522.8/s)ESJD/s = 2.26|c| = 4.22e-02` (`4.6×` `ESS_ref/s``72.9×` `ESJD/s`).
+  - `miura_1x1` (`27` DOFs): `CHMC` `R-hat = 1.006ESS = 1243.7ESS_ref = 2223.4 (517.6/s)ESJD/s = 2.94wall = 4.295s|c| = 1.00e-11` vs `RW` `R-hat = 2.184ESS_ref = 2.43 (95.0/s)ESJD/s = 5.82e-02|c| = 4.33e-02` (`5.5×` `ESS_ref/s``50.4×` `ESJD/s`).
+  - `miura_1x2` (`45` DOFs): `CHMC` `R-hat = 1.003ESS = 1741.4ESS_ref = 1423.3 (114.1/s)ESJD/s = 5.59e-01wall = 12.476s|c| = 9.99e-12` vs `RW` `R-hat = 1.678ESS_ref = 2.49 (11.7/s)ESJD/s = 2.07e-03|c| = 4.24e-02` (`9.8×` `ESS_ref/s``270×` `ESJD/s`).
+  - `miura_2x2` (`75` DOFs): `CHMC` `R-hat = 1.004ESS = 1728.6ESS_ref = 2107.0 (60.2/s)ESJD/s = 8.89e-02wall = 34.998s|c| = 1.00e-11` vs `RW` `R-hat = 2.996ESS_ref = 2.41 (3.9/s)ESJD/s = 2.39e-04|c| = 4.20e-02` (`15.4×` `ESS_ref/s``372×` `ESJD/s`).
+  - `miura_3x2` (`105` DOFs): `CHMC` `R-hat = 1.003ESS = 1364.1ESS_ref = 1939.7 (21.0/s)ESJD/s = 1.76e-02wall = 92.182s|c| = 9.99e-12` vs `RW` `R-hat = 2.119ESS_ref = 2.09 (1.8/s)ESJD/s = 6.27e-05|c| = 3.80e-02` (`11.4×` `ESS_ref/s``281×` `ESJD/s`).
+  - `miura_3x3` (`147` DOFs): `CHMC` `R-hat = 1.013ESS = 506.1ESS_ref = 686.2 (3.0/s)ESJD/s = 3.02e-03wall = 229.995s|c| = 9.99e-12` vs `RW` `R-hat = 2.095ESS_ref = 2.32 (0.6/s)ESJD/s = 8.21e-06|c| = 3.90e-02` (`4.8×` `ESS_ref/s``367×` `ESJD/s`).
+  - `miura_4x4` (`243` DOFsexact Verlet): `CHMC` `R-hat = 1.017ESS = 382.3ESS_ref = 623.8 (1.05/s)ESJD/s = 4.73e-04wall = 596.535s (incl. JIT)|c| = 9.99e-120 hits` vs `RW` `R-hat = 2.347ESS_ref = 2.21 (0.16/s)ESJD/s = 8.10e-07|c| = 4.15e-02` (`6.5×` `ESS_ref/s``584×` `ESJD/s`).
+  - **10× / 50× Matched-Wall-Time RW-MCMC Check:** `miura_1x1` `50×` (`1.64s` vs CHMC `6.27s`): `ESS_ref = 5.83R-hat = 2.434relVar = 0.324`; `miura_2x2` `50×` (`39.59s` vs CHMC `52.31s`): `ESS_ref = 3.18R-hat = 2.272relVar = 0.161` (vs CHMC `2,107`).
+- **Converged Penalty Sweep (`miura_1x1``16 × 500`burn-in `100``L = 14``jitter = 0.2`; `docs/penalty_sweep.json`):**
+  - `RATTLE-CHMC`: `R-hat = 1.030acc = 0.835obs_std = 0.15364ESS_ref = 137.0ESJD/s = 2.18|c| = 1.00e-11min_d = 0.1157`.
+  - `RW-MCMC (k=1e4 -> 1e10)`: `R-hat = 1.829–2.231ESS_ref = 3.6obs_std = 0.01093 -> 9.74e-6 (15,778× smaller)ESJD/s = 2.85e-2 -> 2.69e-8 (77× -> 8.11e7× slower)|c| = 3.90e-2 -> 4.17e-5 (4.17e6× looser)`.
+- **9-Method Branch Discovery (`S = 123`; `docs/phase4_benchmarks.json` & `docs/kresling_s3_branches.json`):**
+  - `PT-CHMC (DEO)`: `2/2` (`K=6123 RT59–64%`)`4/4` (`K=890 RT53–59%DD:450 DC:250 CD:400 CC:340`)`8/8` (`K=1072 RT57–61%counts 526/114/198/74/242/54/118/11465.0s`)all `|c| = 1.00e-11``0` hits.
+  - `PT-RW-MCMC (DEO)` (exact same `beta` ladder`12` RW steps/swap): `1/2``1/4``1/8``0` round trips`swap = 12–33%``|c| = 0.105–0.129`.
+  - `L-BFGS-B (globalR=64std=0.8near_exact < 0.05 RMS)`: `2/2` (`37/64` valid)`3/4` (`31/64` valid)`4/8` (`33/64` valid)`|c| = 0.097–0.112``min_d = 0.0018–0.0131`.
+- **Non-Tautological Same-Thick-Physics Evaluation (`kappa = 500` for BOTH `theta_zero` and `theta_IPC`; archived in `exports/phase5_results.json` & `exports/stent_design_results.json`):**
+  - 24-DOF Kresling (`d_hat = 0.16`): `theta_zero` gives `energy_gap = +64.64``ipc_energy_col = 12.56` (`43.5×` higher)`true_loss = +2,087.88` vs. `theta_IPC` `energy_gap = -0.1134` (`570×` tighter)`ipc_energy_col = 0.2885``true_loss = -0.9850`.
+  - 60-DOF Waterbomb Stent (`d_hat = 0.25`): `theta_zero` arrests at same outer radius (`1.1156` vs. `1.1164`) while wasting `2.04×` actuation effort (`||theta||^2 = 9.538` vs. `4.666`) and causing `4.62×` higher contact energy (`0.0290` vs. `0.0063``true_loss = 1.2449` vs. `1.1002`).
+- **Physical Cardstock Status:** Unperformed prediction; blind protocol archived in `docs/physical_fold_test_checklist.md`.
+- **Full Automated Verification (`float64`):** `.venv/bin/pytest -v -s` -> **`33 passed in 190.47s`** (including pooled-bias `ESS_ref`/`ESJD`9-method branch discovery with `PT-RW-MCMC` + `L-BFGS-B global`and non-tautological same-thick-physics tests for both Kresling and 60-DOF stent).

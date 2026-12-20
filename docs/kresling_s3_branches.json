@@ -9,22 +9,22 @@
       "n_branches_found": 8,
       "coverage": 1.0,
       "branch_counts": {
-        "0": 672,
-        "1": 30,
-        "2": 322,
-        "3": 132,
-        "4": 346,
-        "5": 24,
-        "6": 298,
-        "7": 96
+        "0": 526,
+        "1": 114,
+        "2": 198,
+        "3": 74,
+        "4": 242,
+        "5": 54,
+        "6": 118,
+        "7": 114
       },
-      "wall_time_s": 87.54311229201267,
-      "max_constraint_residual": 9.999778782798785e-12,
-      "max_tangent_residual": 7.37365724035044e-12,
-      "min_panel_distance": 0.06459308331427173,
+      "wall_time_s": 64.9801204999967,
+      "max_constraint_residual": 9.998002425959385e-12,
+      "max_tangent_residual": 7.812861468892152e-12,
+      "min_panel_distance": 0.07680762232475653,
       "n_self_intersections": 0,
-      "round_trips": 66,
-      "notes": "K=10, swap=[0.57, 0.56, 0.55, 0.57, 0.52, 0.56, 0.55, 0.56, 0.54]"
+      "round_trips": 72,
+      "notes": "K=10, swap=[0.58, 0.59, 0.57, 0.61, 0.57, 0.58, 0.57, 0.59, 0.61]"
     },
     {
       "problem_name": "kresling_s3_n4",
@@ -35,7 +35,7 @@
       "n_branches_found": 1,
       "coverage": 0.125,
       "branch_counts": {
-        "0": 3840,
+        "0": 2880,
         "1": 0,
         "2": 0,
         "3": 0,
@@ -44,13 +44,13 @@
         "6": 0,
         "7": 0
       },
-      "wall_time_s": 10.884901624987833,
-      "max_constraint_residual": 9.992673355441184e-12,
-      "max_tangent_residual": 6.142197861436216e-12,
-      "min_panel_distance": 0.5711447177871115,
+      "wall_time_s": 7.991411958006211,
+      "max_constraint_residual": 9.982459303614633e-12,
+      "max_tangent_residual": 5.7975846345925675e-12,
+      "min_panel_distance": 0.5691703779705256,
       "n_self_intersections": 0,
       "round_trips": null,
-      "notes": "beta=3.0, acc=0.953"
+      "notes": "beta=3.0, acc=0.940"
     },
     {
       "problem_name": "kresling_s3_n4",
@@ -61,7 +61,7 @@
       "n_branches_found": 1,
       "coverage": 0.125,
       "branch_counts": {
-        "0": 3840,
+        "0": 2880,
         "1": 0,
         "2": 0,
         "3": 0,
@@ -70,13 +70,13 @@
         "6": 0,
         "7": 0
       },
-      "wall_time_s": 0.731260000000475,
-      "max_constraint_residual": 0.02716102711221957,
+      "wall_time_s": 0.6158327499870211,
+      "max_constraint_residual": 0.020555621885219866,
       "max_tangent_residual": null,
       "min_panel_distance": 0.6335477105602082,
       "n_self_intersections": 0,
       "round_trips": null,
-      "notes": "k_pen=1e+04, std=1.11e-03, acc=0.283"
+      "notes": "k_pen=1e+04, std=1.11e-03, acc=0.286"
     },
     {
       "problem_name": "kresling_s3_n4",
@@ -96,13 +96,13 @@
         "6": 0,
         "7": 0
       },
-      "wall_time_s": 2.740465790993767,
-      "max_constraint_residual": 0.002394717439236159,
+      "wall_time_s": 2.6152929170057178,
+      "max_constraint_residual": 0.0017764145599792288,
       "max_tangent_residual": null,
-      "min_panel_distance": 0.6335659054510663,
+      "min_panel_distance": 0.6338722258774494,
       "n_self_intersections": 0,
       "round_trips": null,
-      "notes": "R=16, init_std=0.05, conv=0/16"
+      "notes": "R=16, init_std=0.05, conv=0/16, near-branch=16/16"
     },
     {
       "problem_name": "kresling_s3_n4",
@@ -122,13 +122,117 @@
         "6": 0,
         "7": 0
       },
-      "wall_time_s": 1.6801227499963716,
-      "max_constraint_residual": 3.5470091370948253e-05,
+      "wall_time_s": 1.7363855829753447,
+      "max_constraint_residual": 3.4175416113502166e-05,
       "max_tangent_residual": null,
-      "min_panel_distance": 0.6487068993747298,
+      "min_panel_distance": 0.648737446011811,
       "n_self_intersections": 0,
       "round_trips": null,
-      "notes": "R=16, init_std=0.05, conv=0/16"
+      "notes": "R=16, init_std=0.05, conv=1/16, near-branch=16/16"
+    },
+    {
+      "problem_name": "kresling_s3_n4",
+      "method": "Adam (wide multi)",
+      "n_dofs": 48,
+      "n_constraints": 36,
+      "n_branches_total": 8,
+      "n_branches_found": 0,
+      "coverage": 0.0,
+      "branch_counts": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "wall_time_s": 2.4070304580091033,
+      "max_constraint_residual": 0.27918011986254415,
+      "max_tangent_residual": null,
+      "min_panel_distance": 0.0063217451979508815,
+      "n_self_intersections": 0,
+      "round_trips": null,
+      "notes": "R=16, init_std=0.4, conv=0/16, near-branch=0/16"
+    },
+    {
+      "problem_name": "kresling_s3_n4",
+      "method": "L-BFGS-B (wide multi)",
+      "n_dofs": 48,
+      "n_constraints": 36,
+      "n_branches_total": 8,
+      "n_branches_found": 1,
+      "coverage": 0.125,
+      "branch_counts": {
+        "0": 13,
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "wall_time_s": 1.6833273749798536,
+      "max_constraint_residual": 0.0386339820866235,
+      "max_tangent_residual": null,
+      "min_panel_distance": 0.03563051882065925,
+      "n_self_intersections": 0,
+      "round_trips": null,
+      "notes": "R=16, init_std=0.4, conv=0/16, near-branch=13/16"
+    },
+    {
+      "problem_name": "kresling_s3_n4",
+      "method": "PT-RW-MCMC (DEO)",
+      "n_dofs": 48,
+      "n_constraints": 36,
+      "n_branches_total": 8,
+      "n_branches_found": 1,
+      "coverage": 0.125,
+      "branch_counts": {
+        "0": 1440,
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "wall_time_s": 13.64422766698408,
+      "max_constraint_residual": 0.11187085894999615,
+      "max_tangent_residual": null,
+      "min_panel_distance": 0.6058153793662376,
+      "n_self_intersections": 0,
+      "round_trips": 0,
+      "notes": "K=10, rw/swap=12, k_pen=1e+04, swap=[0.33, 0.29, 0.27, 0.29, 0.3, 0.31, 0.29, 0.33, 0.32]"
+    },
+    {
+      "problem_name": "kresling_s3_n4",
+      "method": "L-BFGS-B (global)",
+      "n_dofs": 48,
+      "n_constraints": 36,
+      "n_branches_total": 8,
+      "n_branches_found": 4,
+      "coverage": 0.5,
+      "branch_counts": {
+        "0": 27,
+        "1": 1,
+        "2": 2,
+        "3": 0,
+        "4": 3,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "wall_time_s": 5.917276874999516,
+      "max_constraint_residual": 0.10031392542107098,
+      "max_tangent_residual": null,
+      "min_panel_distance": 0.0017826396475256953,
+      "n_self_intersections": 0,
+      "round_trips": null,
+      "notes": "R=64, init_std=0.8, conv=17/64, near-branch=33/64"
     }
   ]
 }

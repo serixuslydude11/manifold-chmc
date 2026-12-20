@@ -1182,6 +1182,253 @@ def optimize_stent_thickness_ift(
     )
 
 
+def evaluate_kresling_under_thick_physics(
+    theta: np.ndarray | jnp.ndarray,
+    thickness: float = 0.16,
+    kappa: float = 500.0,
+    target_energy_gap: float = 0.0,
+    n_sides: int = 4,
+    radius: float = 1.0,
+    h_dep_init: float = 1.55,
+    tw_dep_init: float = 20.0,
+    k_diag: float = 1200.0,
+    k_chord: float = 200.0,
+    k_hinge: float = 1.0,
+    stroke_weight: float = 2.0,
+    gap_weight: float = 1.0,
+    n_continuation: int = 12,
+) -> Dict[str, float | bool]:
+    """Evaluate any Kresling design ``theta`` inside the SAME finite-thickness IPC physical model.
+
+    Smoothly continues ``t * theta`` for ``t in [0, 1]`` from the initial non-intersecting
+    deployed and collapsed equilibria under full 3D VF/EE IPC (``kappa > 0``). This yields a
+    non-tautological apples-to-apples test of a zero-thickness optimum ``theta_zero`` vs. a
+    contact-aware optimum ``theta_IPC`` when both are physically realized in thick sheet.
+    """
+    dual = kresling_dual_state(n_sides, radius, h_dep_init, tw_dep_init)
+    if dual is None:
+        raise ValueError("Invalid initial Kresling geometry.")
+    h_col_init, tw_col_init = dual
+    m_dep = make_kresling_cell(n_sides, radius, h_dep_init, tw_dep_init)
+    m_col = make_kresling_cell(n_sides, radius, h_col_init, tw_col_init)
+    n_verts = 2 * n_sides
+
+    top_bars, top_l0, vert_bars, vert_l0, diag_bars, diag_l0 = [], [], [], [], [], []
+    for (u, v), l0 in zip(m_dep.bars, m_dep.bar_rest_lengths):
+        u, v = int(u), int(v)
+        if u < n_sides and v < n_sides:
+            continue
+        if u >= n_sides and v >= n_sides:
+            top_bars.append((u, v))
+            top_l0.append(float(l0))
+        elif v - u == n_sides:
+            vert_bars.append((u, v))
+            vert_l0.append(float(l0))
+        else:
+            diag_bars.append((u, v))
+            diag_l0.append(float(l0))
+
+    top_bars_j = jnp.array(top_bars, dtype=jnp.int32)
+    top_l0_j = jnp.array(top_l0, dtype=jnp.float64)
+    vert_bars_j = jnp.array(vert_bars, dtype=jnp.int32)
+    vert_l0_j = jnp.array(vert_l0, dtype=jnp.float64)
+    diag_bars_j = jnp.array(diag_bars, dtype=jnp.int32)
+    diag_l0_j = jnp.array(diag_l0, dtype=jnp.float64)
+    bot_ref = jnp.asarray(m_dep.vertices[:n_sides], dtype=jnp.float64)
+
+    chords_list, chord_l0_list = [], []
+    if n_sides >= 4:
+        step = n_sides // 2
+        for i in range(n_sides // 2 if n_sides % 2 == 0 else n_sides):
+            u, v = n_sides + i, n_sides + (i + step) % n_sides
+            chords_list.append((u, v))
+            chord_l0_list.append(float(np.linalg.norm(m_dep.vertices[v] - m_dep.vertices[u])))
+    chords = jnp.array(chords_list, dtype=jnp.int32) if chords_list else jnp.zeros((0, 2), dtype=jnp.int32)
+    chord_l0 = jnp.array(chord_l0_list, dtype=jnp.float64) if chord_l0_list else jnp.zeros((0,), dtype=jnp.float64)
+    k_chord_j = jnp.full((chords.shape[0],), float(k_chord), dtype=jnp.float64)
+    k_diag_j = jnp.full((len(diag_bars),), float(k_diag), dtype=jnp.float64)
+
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    is_vert_np = (m_dep.hinges[:, 2] - m_dep.hinges[:, 1]) == n_sides
+    is_vert_hinge = jnp.asarray(is_vert_np, dtype=jnp.float64)
+    phi_dep0 = dihedral_angles(jnp.asarray(m_dep.vertices), hinges_j)
+    phi_col0 = dihedral_angles(jnp.asarray(m_col.vertices), hinges_j)
+    phi_mid = jnp.arctan2(jnp.sin(phi_dep0) + jnp.sin(phi_col0), jnp.cos(phi_dep0) + jnp.cos(phi_col0))
+    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    def constraint_theta(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        pin = (q[:n_sides] - bot_ref).reshape(-1)
+        d_top = q[top_bars_j[:, 1]] - q[top_bars_j[:, 0]]
+        c_top = 0.5 * (jnp.sum(d_top * d_top, axis=-1) - top_l0_j * top_l0_j)
+        d_vert = q[vert_bars_j[:, 1]] - q[vert_bars_j[:, 0]]
+        l_vert = vert_l0_j + th[0]
+        c_vert = 0.5 * (jnp.sum(d_vert * d_vert, axis=-1) - l_vert * l_vert)
+        return jnp.concatenate([pin, c_top, c_vert], axis=0)
+
+    def potential_theta(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        l_diag = diag_l0_j + th[1]
+        rest_a = phi_mid + th[2] * is_vert_hinge
+        return (
+            bar_energy(q, diag_bars_j, l_diag, k_diag_j)
+            + bar_energy(q, chords, chord_l0, k_chord_j)
+            + hinge_energy(q, hinges_j, rest_a, k_hinge_j)
+            + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+        )
+
+    th_target = jnp.asarray(theta, dtype=jnp.float64)
+    q_dep = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
+    q_col = jnp.asarray(m_col.vertices.reshape(-1), dtype=jnp.float64)
+    eq_dep = solve_constrained_equilibrium(q_dep, jnp.zeros_like(th_target), potential_theta, constraint_theta)
+    eq_col = solve_constrained_equilibrium(q_col, jnp.zeros_like(th_target), potential_theta, constraint_theta)
+    for frac in np.linspace(1.0 / max(n_continuation, 1), 1.0, max(n_continuation, 1)):
+        th_f = float(frac) * th_target
+        eq_dep = solve_constrained_equilibrium(eq_dep.q_star, th_f, potential_theta, constraint_theta)
+        eq_col = solve_constrained_equilibrium(eq_col.q_star, th_f, potential_theta, constraint_theta)
+
+    q_dep3 = eq_dep.q_star.reshape((n_verts, 3))
+    q_col3 = eq_col.q_star.reshape((n_verts, 3))
+    h_dep = float(jnp.mean(q_dep3[n_sides:, 2]))
+    h_col = float(jnp.mean(q_col3[n_sides:, 2]))
+    stroke = h_dep - h_col
+    gap = float(eq_col.energy - eq_dep.energy)
+    ipc_col = float(ipc_contact_energy(q_col3, pairs, thickness=thickness, kappa=kappa))
+    min_d_col = float(min_panel_distance(q_col3, pairs))
+    phi_v = float(np.mean(np.rad2deg(np.asarray(dihedral_angles(q_col3, hinges_j))[is_vert_np])))
+    true_loss = float(
+        -stroke_weight * stroke
+        + 0.5 * gap_weight * (gap - target_energy_gap) ** 2
+        + 0.25 * float(jnp.sum(th_target * th_target))
+    )
+    return {
+        "thickness": float(thickness),
+        "kappa": float(kappa),
+        "h_dep": h_dep,
+        "h_col": h_col,
+        "stroke": stroke,
+        "energy_dep": float(eq_dep.energy),
+        "energy_col": float(eq_col.energy),
+        "energy_gap": gap,
+        "ipc_contact_energy_col": ipc_col,
+        "min_panel_distance_col": min_d_col,
+        "vert_dihedral_deg_col": phi_v,
+        "true_objective_loss": true_loss,
+        "max_constraint_residual": max(eq_dep.constraint_residual, eq_col.constraint_residual),
+        "converged": bool(eq_dep.converged and eq_col.converged),
+    }
+
+
+def evaluate_stent_under_thick_physics(
+    theta: np.ndarray | jnp.ndarray,
+    thickness: float = 0.25,
+    kappa: float = 500.0,
+    n_circ: int = 4,
+    a: float = 1.0,
+    b: float = 1.0,
+    deployment_angle_deg: float = 35.0,
+    k_hinge: float = 1.0,
+    actuation_reg: float = 0.03,
+    n_continuation: int = 12,
+) -> Dict[str, float | bool]:
+    """Evaluate any stent actuation design ``theta`` inside the SAME thick-walled IPC stent model.
+
+    Smoothly continues ``t * theta`` for ``t in [0, 1]`` from the deployed waterbomb stent
+    under full 3D VF/EE IPC (``kappa > 0``), allowing an apples-to-apples comparison of
+    ``theta_zero`` vs. ``theta_IPC`` on crimped radius, actuation effort, contact stress,
+    and true objective loss inside identical real thick-panel physics.
+    """
+    from manifold_chmc.geometry import make_cylindrical_stent
+
+    m_dep = make_cylindrical_stent(
+        n_circ=n_circ, n_axial=1, a=a, b=b,
+        deployment_angle_deg=deployment_angle_deg, branch="waterbomb",
+    )
+    n_verts = len(m_dep.vertices)
+    n_ring = 2 * n_circ
+    mid_lo, mid_hi = n_ring, n_ring + n_circ
+    top_lo = mid_hi
+
+    is_vert_bnd = np.zeros(len(m_dep.hinges), dtype=np.float64)
+    is_mid_vert = np.zeros(len(m_dep.hinges), dtype=np.float64)
+    is_diag = np.zeros(len(m_dep.hinges), dtype=np.float64)
+    for idx, (_, j, k, _) in enumerate(m_dep.hinges):
+        lo, hi = (int(j), int(k)) if j < k else (int(k), int(j))
+        if lo < n_ring and hi >= top_lo:
+            is_vert_bnd[idx] = 1.0
+        elif mid_lo <= lo < mid_hi or mid_lo <= hi < mid_hi:
+            v_ring = hi if mid_lo <= lo < mid_hi else lo
+            local_idx = v_ring - top_lo if v_ring >= top_lo else v_ring
+            if local_idx % 2 == 1:
+                is_mid_vert[idx] = 1.0
+            else:
+                is_diag[idx] = 1.0
+
+    q_ref = jnp.asarray(m_dep.vertices, dtype=jnp.float64)
+    com_ref = jnp.mean(q_ref, axis=0)
+    bars_j = jnp.asarray(m_dep.bars, dtype=jnp.int32)
+    l0_j = jnp.asarray(m_dep.bar_rest_lengths, dtype=jnp.float64)
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
+    phi_dep = dihedral_angles(q_ref, hinges_j)
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    m_mid_j = jnp.asarray(is_mid_vert, dtype=jnp.float64)
+    m_diag_j = jnp.asarray(is_diag, dtype=jnp.float64)
+    m_vert_j = jnp.asarray(is_vert_bnd, dtype=jnp.float64)
+    vert_mask_np = is_vert_bnd > 0.5
+
+    def constraint_fn(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
+        del th
+        q = q_flat.reshape((n_verts, 3))
+        diff = q[bars_j[:, 1]] - q[bars_j[:, 0]]
+        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - l0_j * l0_j)
+        trans = jnp.mean(q - q_ref, axis=0)
+        rot = jnp.mean(jnp.cross(q_ref - com_ref, q - q_ref), axis=0)
+        return jnp.concatenate([bar_c, trans, rot], axis=0)
+
+    def potential_theta(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        rest_a = phi_dep + th[0] * m_mid_j + th[1] * m_diag_j + th[2] * m_vert_j
+        return hinge_energy(q, hinges_j, rest_a, k_hinge_j) + ipc_contact_energy(
+            q, pairs, thickness=thickness, kappa=kappa
+        )
+
+    th_target = jnp.asarray(theta, dtype=jnp.float64)
+    eq = solve_constrained_equilibrium(q_ref.reshape(-1), jnp.zeros_like(th_target), potential_theta, constraint_fn)
+    for frac in np.linspace(1.0 / max(n_continuation, 1), 1.0, max(n_continuation, 1)):
+        eq = solve_constrained_equilibrium(eq.q_star, float(frac) * th_target, potential_theta, constraint_fn)
+
+    q3 = np.asarray(eq.q_star).reshape((n_verts, 3))
+    r0 = np.linalg.norm(m_dep.vertices[:, :2], axis=-1)
+    r_cur = np.linalg.norm(q3[:, :2], axis=-1)
+    r_max_dep = float(np.max(r0))
+    r_max_f = float(np.max(r_cur))
+    r_rms_f = float(np.sqrt(np.mean(r_cur * r_cur)))
+    r_in_f = float(np.min(r_cur))
+    act_sq = float(jnp.sum(th_target * th_target))
+    ipc_e = float(ipc_contact_energy(jnp.asarray(q3), pairs, thickness=thickness, kappa=kappa))
+    min_d_f = float(min_panel_distance(jnp.asarray(q3), pairs))
+    vert_phi = float(np.mean(np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(q3), hinges_j))[vert_mask_np])))
+    true_loss = float(np.mean(r_cur * r_cur) + actuation_reg * act_sq)
+    return {
+        "thickness": float(thickness),
+        "kappa": float(kappa),
+        "r_max_crimped": r_max_f,
+        "r_rms_crimped": r_rms_f,
+        "r_in_crimped": r_in_f,
+        "area_compaction_pct": float(100.0 * (1.0 - (r_max_f / r_max_dep) ** 2)),
+        "actuation_norm_sq": act_sq,
+        "ipc_contact_energy": ipc_e,
+        "min_panel_distance_crimped": min_d_f,
+        "vert_dihedral_deg_crimped": vert_phi,
+        "true_objective_loss": true_loss,
+        "max_constraint_residual": float(eq.constraint_residual),
+        "converged": bool(eq.converged),
+    }
+
+
 def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[str, object]:
     """Run full Phase 5 inverse-design experiments and export SVG, STL, and Plotly HTML files."""
     import json
@@ -1231,6 +1478,24 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
         thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0,
         n_opt_steps=25, name="stent_finite_thickness", verbose=True,
     )
+
+    # 2c. Non-tautological same-thick-physics evaluation of theta_zero vs. theta_IPC
+    kresling_same_thick_eval = {
+        "theta_zero_in_thick_physics": evaluate_kresling_under_thick_physics(
+            ift_zero.theta_opt, thickness=0.16, kappa=500.0
+        ),
+        "theta_ipc_in_thick_physics": evaluate_kresling_under_thick_physics(
+            ift_thick.theta_opt, thickness=0.16, kappa=500.0
+        ),
+    }
+    stent_same_thick_eval = {
+        "theta_zero_in_thick_physics": evaluate_stent_under_thick_physics(
+            stent_zero.theta_opt, thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0
+        ),
+        "theta_ipc_in_thick_physics": evaluate_stent_under_thick_physics(
+            stent_thick.theta_opt, thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0
+        ),
+    }
 
     # 3. Export printable .svg cut-fold patterns and watertight solid .stl meshes
     base_kresling = make_kresling_cell(n_sides=4, radius=1.0, height=1.55, twist_deg=20.0)
@@ -1371,6 +1636,7 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "theta_opt": stent_thick.theta_opt.tolist(),
             "history": _hist_dict(stent_thick.history),
         },
+        "same_thick_physics_eval": stent_same_thick_eval,
     }
     (out / "stent_design_results.json").write_text(json.dumps(stent_summary, indent=2) + "\n", encoding="utf-8")
 
@@ -1408,6 +1674,7 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "theta_opt": ift_thick.theta_opt.tolist(),
             "history": _hist_dict(ift_thick.history),
         },
+        "kresling_same_thick_physics_eval": kresling_same_thick_eval,
         **stent_summary,
         "svg_exports": {
             k: {

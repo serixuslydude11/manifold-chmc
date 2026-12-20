@@ -218,15 +218,22 @@ def test_kresling_tower_2story_and_branch_coverage_runner():
         assert float(jnp.max(jnp.abs(prob2.constraint_fn(jnp.asarray(exact2[i]))))) < 1e-13
         assert abs(energies[i] - energies[0]) < 1e-12, f"Non-degenerate branches: {energies}"
 
-    # Compact 5-method branch-coverage check on 1-story Kresling (2 branches)
+    # Compact 9-method branch-coverage check on 1-story Kresling (2 branches)
     rows = run_branch_coverage_benchmark(
         n_stories=1, n_sides=4, beta_cold=3.0, n_replicas=6, beta_min=0.15,
         n_chains=4, n_rounds=160, chmc_steps_per_swap=2, burn_in_rounds=40,
-        opt_restarts=8, opt_init_std=0.05, adam_steps=250, lbfgs_maxiter=150,
-        seed=0, verbose=False,
+        opt_restarts=8, opt_init_std=0.05, wide_init_std=0.4,
+        adam_steps=250, lbfgs_maxiter=150,
+        include_strong_baselines=True, global_opt_restarts=16, global_opt_std=0.8,
+        pt_rw_steps_per_swap=8, seed=0, verbose=False,
     )
     by_method = {r.method: r for r in rows}
-    assert set(by_method.keys()) == {"PT-CHMC (DEO)", "RATTLE-CHMC", "RW-MCMC", "Adam (multi)", "L-BFGS-B (multi)"}
+    assert set(by_method.keys()) == {
+        "PT-CHMC (DEO)", "RATTLE-CHMC", "RW-MCMC", "Adam (multi)", "L-BFGS-B (multi)",
+        "Adam (wide multi)", "L-BFGS-B (wide multi)", "PT-RW-MCMC (DEO)", "L-BFGS-B (global)",
+    }
+    for name_opt in ("Adam (wide multi)", "L-BFGS-B (wide multi)", "PT-RW-MCMC (DEO)", "L-BFGS-B (global)"):
+        assert 0 <= by_method[name_opt].n_branches_found <= 2
 
     pt = by_method["PT-CHMC (DEO)"]
     assert pt.n_branches_found == 2 and pt.coverage == 1.0
@@ -240,6 +247,27 @@ def test_kresling_tower_2story_and_branch_coverage_runner():
 
     md = format_branch_markdown(rows)
     assert "PT-CHMC (DEO)" in md and "100.0%" in md
+
+
+def test_reference_ess_and_esjd_penalise_wrong_or_frozen_chains():
+    from manifold_chmc.eval import compute_esjd, compute_reference_ess
+    from manifold_chmc.eval.benchmarks import _loo_reference_ess
+
+    rng = np.random.default_rng(0)
+    good = rng.standard_normal((8, 500))
+    ref = rng.standard_normal(20000)
+    frozen_shifted = 0.01 * rng.standard_normal((8, 500)) + 1.0  # wrong mean + tiny spread
+    frozen_at_mean_8 = 0.01 * rng.standard_normal((8, 500))  # right mean, ~0 spread (8 chains)
+    frozen_at_mean_64 = 0.01 * rng.standard_normal((64, 500))  # 64 stuck copies must NOT get 8x ESS!
+
+    assert _loo_reference_ess(good) > 500.0
+    assert compute_reference_ess(good, ref) > 500.0
+    assert compute_reference_ess(frozen_shifted, ref) < 2.0
+    # Pooled-bias fix: systematic variance bias does not shrink with n_chains!
+    assert compute_reference_ess(frozen_at_mean_8, ref) < 3.0
+    assert compute_reference_ess(frozen_at_mean_64, ref) < 3.0
+    assert compute_ess(frozen_shifted) > 1000.0  # raw Geyer ESS is fooled; ESS_ref is not
+    assert compute_esjd(good) > 1000.0 * compute_esjd(frozen_at_mean_8)
 
 
 def test_penalty_sweep_collapse_benchmark(tmp_path):

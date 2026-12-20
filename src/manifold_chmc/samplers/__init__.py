@@ -6,6 +6,7 @@ from .baselines import (
     make_penalized_potential,
     run_adam_baseline,
     run_lbfgs_baseline,
+    run_parallel_tempering_rw_baseline,
     run_random_walk_baseline,
     tune_random_walk_std,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "run_parallel_tempering_chmc",
     "run_random_walk_mcmc",
     "run_random_walk_baseline",
+    "run_parallel_tempering_rw_baseline",
     "tune_random_walk_std",
     "run_adam_baseline",
     "run_lbfgs_baseline",

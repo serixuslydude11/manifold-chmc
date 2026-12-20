@@ -36,7 +36,9 @@ from manifold_chmc.samplers import (
     run_chmc_chains,
     run_lbfgs_baseline,
     run_parallel_tempering_chmc,
+    run_parallel_tempering_rw_baseline,
     run_random_walk_baseline,
+    run_verlet_chmc_chains,
     tune_random_walk_std,
 )
 
@@ -80,6 +82,12 @@ class ScalingResult:
     min_panel_distance: float
     n_self_intersections: int
     step_param: float
+    ess_ref: float | None = None
+    ess_ref_per_sec: float | None = None
+    obs_std: float = 0.0
+    esjd: float = 0.0
+    esjd_per_sec: float = 0.0
+    rel_var: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,10 @@ class PenaltySweepResult:
     max_tangent_residual: float | None
     min_panel_distance: float
     n_self_intersections: int
+    ess_ref: float | None = None
+    esjd: float = 0.0
+    esjd_per_sec: float = 0.0
+    rel_var: float = 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +210,66 @@ def compute_rhat(chains: np.ndarray) -> float:
         return float("nan") if b_var < 1e-18 else float("inf")
     var_hat = ((half - 1.0) / half) * w_var + (1.0 / half) * b_var
     return float(np.sqrt(max(var_hat / w_var, 0.0)))
+
+
+def _moment_errors(chain: np.ndarray, ref: np.ndarray) -> Tuple[float, float]:
+    """Squared errors of a chain's mean and variance estimates, in units of their reference variance."""
+    mu = float(np.mean(ref))
+    g_ref = (ref - mu) ** 2
+    e_mean = (float(np.mean(chain)) - mu) ** 2 / max(float(np.var(ref)), 1e-300)
+    e_var = (float(np.mean((chain - mu) ** 2)) - float(np.mean(g_ref))) ** 2 / max(float(np.var(g_ref)), 1e-300)
+    return e_mean, e_var
+
+
+def compute_reference_ess(chains: np.ndarray, ref_samples: np.ndarray) -> float:
+    """ESS implied by how well the pooled chains recover mean & variance of a reference distribution.
+
+    Combines per-chain variance MSE (``mean_c(err_c) / n_chains``, low-noise for unbiased
+    samplers) with pooled systematic bias squared (``err_pooled``, which does NOT shrink
+    with ``n_chains`` when all chains share the same bias). Taking
+    ``max(mean_c(err_c) / n_chains, err_pooled)`` for both moments ensures frozen or
+    penalty-relaxed chains cannot accumulate ``M×`` free ESS simply by running ``M`` stuck
+    copies (fixing the ``O(M)`` bias floor of naive per-chain averaging).
+    """
+    arr = np.asarray(chains, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    ref = np.asarray(ref_samples, dtype=np.float64).reshape(-1)
+    m = arr.shape[0]
+    per_chain_errs = np.array([_moment_errors(c, ref) for c in arr])
+    pooled_errs = np.array(_moment_errors(arr.reshape(-1), ref))
+    eff_mse = np.maximum(np.mean(per_chain_errs, axis=0) / float(m), pooled_errs)
+    return float(min(1.0 / max(float(np.max(eff_mse)), 1e-300), arr.size))
+
+
+def _loo_reference_ess(chains: np.ndarray) -> float:
+    """Leave-one-chain-out reference ESS of a sampler against its own pooled other chains.
+
+    Because the reference's own Monte Carlo noise inflates ``err_c``, this is conservative.
+    """
+    arr = np.asarray(chains, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    errs = np.array(
+        [_moment_errors(arr[c], np.delete(arr, c, axis=0).reshape(-1)) for c in range(arr.shape[0])]
+    )
+    return float(min(arr.shape[0] / max(float(np.max(np.mean(errs, axis=0))), 1e-300), arr.size))
+
+
+def compute_esjd(chains: np.ndarray) -> float:
+    """Compute Expected Squared Jump Distance ``E[(x_{t+1} - x_t)^2]`` along a scalar observable.
+
+    Unlike raw Geyer ESS (which hits a misleading ``O(M)`` chain-count floor even when
+    chains are completely frozen near ``q0``), ESJD measures actual physical exploration
+    speed per step and vanishes cleanly as ``O(1 / k_pen)`` when an ambient sampler freezes.
+    """
+    arr = np.asarray(chains, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    if arr.ndim != 2 or arr.shape[1] < 2:
+        return 0.0
+    diffs = np.diff(arr, axis=1)
+    return float(np.mean(diffs * diffs))
 
 
 def check_self_intersections(
@@ -581,6 +653,8 @@ def run_scaling_benchmark(
     penalty_k: float = 1e4,
     beta: float = 1.0,
     newton_iters: int = 6,
+    step_jitter: float = 0.0,
+    use_verlet_above_dofs: int | None = None,
     tune_rw: bool = True,
     seed: int = 0,
     verbose: bool = True,
@@ -598,18 +672,46 @@ def run_scaling_benchmark(
         n_vf = int(prob.contact_pairs.vf_pairs.shape[0])
         n_ee = int(prob.contact_pairs.ee_pairs.shape[0])
 
-        # --- RATTLE-CHMC ---
+        # --- RATTLE-CHMC (exact Verlet broad-phase when enabled for high DOFs) ---
         dt = prob.default_chmc_dt
-        (ch_s, ch_acc, ch_c, ch_t), ch_wall, ch_comp = _compile_and_time(
-            lambda k, p=prob, step=dt: _chmc_tuple(
-                p, k, n_samples=n_samples, n_chains=n_chains, step_size=step,
-                n_leapfrog=n_leapfrog, beta=beta, newton_iters=newton_iters,
-            ),
-            k_chmc,
-        )
+        if use_verlet_above_dofs is not None and prob.n_dofs >= use_verlet_above_dofs:
+            hinges_j = jnp.asarray(prob.mesh.hinges, dtype=jnp.int32)
+            ra_j = jnp.asarray(prob.mesh.hinge_rest_angles, dtype=jnp.float64)
+            kh_j = jnp.asarray(prob.mesh.hinge_stiffness, dtype=jnp.float64)
+
+            def _el_fn(qf, h=hinges_j, ra=ra_j, kh=kh_j, nv=n_verts):
+                return hinge_energy(qf.reshape((nv, 3)), h, ra, kh)
+
+            t_r0 = time.perf_counter()
+            v_st = run_verlet_chmc_chains(
+                prob.q0, prob.mesh, _el_fn, prob.constraint_fn, k_chmc,
+                thickness=prob.thickness, kappa=prob.kappa, skin=0.80,
+                chunk_size=max(min(50, n_samples), 20), n_samples=n_samples,
+                n_chains=n_chains, step_size=dt, n_leapfrog=n_leapfrog,
+                beta=beta, newton_iters=newton_iters, step_jitter=step_jitter,
+            )
+            v_st.samples.block_until_ready()
+            ch_wall = time.perf_counter() - t_r0
+            ch_comp = 0.0
+            ch_s, ch_acc, ch_c, ch_t = (
+                v_st.samples, v_st.accept_rate, v_st.max_constraint_residual, v_st.max_tangent_residual
+            )
+        else:
+            (ch_s, ch_acc, ch_c, ch_t), ch_wall, ch_comp = _compile_and_time(
+                lambda k, p=prob, step=dt: _chmc_tuple(
+                    p, k, n_samples=n_samples, n_chains=n_chains, step_size=step,
+                    n_leapfrog=n_leapfrog, beta=beta, newton_iters=newton_iters,
+                    step_jitter=step_jitter,
+                ),
+                k_chmc,
+            )
         obs_ch = prob.observable_fn(np.asarray(ch_s[:, burn_in:, :]))
         ess_ch = compute_ess(obs_ch)
+        ess_ref_ch = _loo_reference_ess(obs_ch) if obs_ch.shape[0] > 1 else None
         rhat_ch = compute_rhat(obs_ch)
+        esjd_ch = compute_esjd(obs_ch)
+        var_ch = float(np.var(obs_ch))
+        sec_per_step_ch = max(ch_wall, 1e-12) / float(n_samples)
         min_d_ch, hits_ch = check_self_intersections(ch_s[:, burn_in:, :], n_verts, prob.contact_pairs)
         res_ch = ScalingResult(
             problem_name=prob.name,
@@ -629,6 +731,12 @@ def run_scaling_benchmark(
             min_panel_distance=min_d_ch,
             n_self_intersections=hits_ch,
             step_param=dt,
+            ess_ref=ess_ref_ch,
+            ess_ref_per_sec=None if ess_ref_ch is None else ess_ref_ch / max(ch_wall, 1e-12),
+            obs_std=float(np.std(obs_ch)),
+            esjd=esjd_ch,
+            esjd_per_sec=esjd_ch / sec_per_step_ch,
+            rel_var=1.0,
         )
         results.append(res_ch)
 
@@ -649,7 +757,11 @@ def run_scaling_benchmark(
         )
         obs_rw = prob.observable_fn(np.asarray(rw_s[:, burn_in:, :]))
         ess_rw = compute_ess(obs_rw)
+        ess_ref_rw = compute_reference_ess(obs_rw, obs_ch)
         rhat_rw = compute_rhat(obs_rw)
+        esjd_rw = compute_esjd(obs_rw)
+        var_rw = float(np.var(obs_rw))
+        sec_per_step_rw = max(rw_wall, 1e-12) / float(n_samples)
         min_d_rw, hits_rw = check_self_intersections(rw_s[:, burn_in:, :], n_verts, prob.contact_pairs)
         res_rw = ScalingResult(
             problem_name=prob.name,
@@ -669,16 +781,22 @@ def run_scaling_benchmark(
             min_panel_distance=min_d_rw,
             n_self_intersections=hits_rw,
             step_param=prop_std,
+            ess_ref=ess_ref_rw,
+            ess_ref_per_sec=ess_ref_rw / max(rw_wall, 1e-12),
+            obs_std=float(np.std(obs_rw)),
+            esjd=esjd_rw,
+            esjd_per_sec=esjd_rw / sec_per_step_rw,
+            rel_var=var_rw / max(var_ch, 1e-18),
         )
         results.append(res_rw)
 
         if verbose:
             print(
                 f"[{prob.name:9s} D={prob.n_dofs:3d} M={prob.n_constraints:3d}] "
-                f"CHMC: acc={res_ch.accept_rate:.2f} ESS={res_ch.ess:6.1f} ESS/s={res_ch.ess_per_sec:6.1f} "
-                f"|c|={res_ch.max_constraint_residual:.1e} min_d={res_ch.min_panel_distance:.3f} ({ch_wall:.2f}s) | "
-                f"RW: acc={res_rw.accept_rate:.2f} ESS={res_rw.ess:6.1f} ESS/s={res_rw.ess_per_sec:6.1f} "
-                f"|c|={res_rw.max_constraint_residual:.1e} ({rw_wall:.2f}s)"
+                f"CHMC: acc={res_ch.accept_rate:.2f} Rhat={res_ch.rhat:.3f} ESS={res_ch.ess:6.1f} "
+                f"ESS_ref={res_ch.ess_ref or 0.0:6.1f} ESJD/s={res_ch.esjd_per_sec:.4f} |c|={res_ch.max_constraint_residual:.1e} ({ch_wall:.2f}s) | "
+                f"RW: acc={res_rw.accept_rate:.2f} Rhat={res_rw.rhat:.3f} ESS_ref={res_rw.ess_ref:.2f} "
+                f"ESJD/s={res_rw.esjd_per_sec:.4e} |c|={res_rw.max_constraint_residual:.1e} ({rw_wall:.2f}s)"
             )
     return results
 
@@ -708,20 +826,35 @@ def run_branch_coverage_benchmark(
     penalty_k: float = 1e4,
     opt_restarts: int = 16,
     opt_init_std: float = 0.05,
+    wide_init_std: float | None = 0.4,
+    near_branch_rms: float = 0.05,
     adam_steps: int = 500,
     lbfgs_maxiter: int = 300,
+    include_strong_baselines: bool = True,
+    global_opt_restarts: int = 64,
+    global_opt_std: float = 0.8,
+    pt_rw_steps_per_swap: int | None = None,
     seed: int = 0,
     verbose: bool = True,
 ) -> List[BranchCoverageResult]:
-    """Compare multi-stable branch discovery on a Kresling tower across all 5 methods.
+    """Compare multi-stable branch discovery on a Kresling tower across local and global baselines.
 
-    All samplers start strictly in the deployed state (``q0``); multi-start Adam and
-    L-BFGS-B start from Gaussian perturbations of std ``opt_init_std`` around ``q0``.
+    All samplers start in the deployed state (``q0``). An optimizer end point only counts
+    toward a branch if it lies within ``near_branch_rms`` (RMS vertex distance) of that
+    branch's exact stable state, so distorted or penalty-violating end points are never
+    credited. When ``include_strong_baselines=True``, additionally benchmarks non-strawman
+    competitors: ``PT-RW-MCMC (DEO)`` on the exact same temperature ladder as ``PT-CHMC``
+    (with ``max(chmc_steps_per_swap * n_leapfrog, 12)`` RW steps per swap), plus
+    ``L-BFGS-B (global)`` with large random perturbations (``R=64, std=0.8``).
     """
-    prob, branch_fn, _, _, _ = build_kresling_tower_problem(n_stories=n_stories, n_sides=n_sides)
+    prob, branch_fn, exact_states, _, _ = build_kresling_tower_problem(n_stories=n_stories, n_sides=n_sides)
     n_verts = int(prob.mesh.vertices.shape[0])
     n_branches = 1 << n_stories
-    keys = jax.random.split(jax.random.PRNGKey(seed), 6)
+    keys = jax.random.split(jax.random.PRNGKey(seed), 10)
+
+    def near_exact(x: np.ndarray) -> np.ndarray:
+        d = np.asarray(x).reshape(-1, 1, n_verts, 3) - exact_states.reshape(1, -1, n_verts, 3)
+        return np.sqrt(np.mean(np.sum(d * d, axis=-1), axis=-1)).min(axis=1) < near_branch_rms
 
     betas = make_beta_ladder(beta_min, beta_cold, n_replicas)
     dts = 0.045 / jnp.sqrt(jnp.maximum(betas / beta_min, 1.0))
@@ -805,49 +938,108 @@ def run_branch_coverage_benchmark(
         )
     )
 
-    # 4. Multi-start Adam
-    t0 = time.perf_counter()
-    ad = run_adam_baseline(
-        prob.q0, prob.potential_fn, prob.constraint_fn, keys[4],
-        n_restarts=opt_restarts, n_steps=adam_steps, lr=5e-3,
-        init_std=opt_init_std, penalty_k=penalty_k,
-    )
-    ad_wall = time.perf_counter() - t0
-    ad_mind, ad_hits = check_self_intersections(ad.final_samples, n_verts, prob.contact_pairs)
-    ad_found, ad_cov, ad_counts = compute_branch_coverage(ad.final_samples, branch_fn, n_branches)
-    results.append(
-        BranchCoverageResult(
-            problem_name=prob.name, method="Adam (multi)", n_dofs=prob.n_dofs,
-            n_constraints=prob.n_constraints, n_branches_total=n_branches,
-            n_branches_found=ad_found, coverage=ad_cov, branch_counts=ad_counts,
-            wall_time_s=ad_wall, max_constraint_residual=ad.max_constraint_residual,
-            max_tangent_residual=None, min_panel_distance=ad_mind,
-            n_self_intersections=ad_hits, round_trips=None,
-            notes=f"R={opt_restarts}, init_std={opt_init_std}, conv={ad.n_converged}/{opt_restarts}",
-        )
-    )
+    # 4-7. Multi-start Adam / L-BFGS-B (narrow starts around q0, plus optional wide starts)
+    starts = [("multi", opt_init_std, keys[4], keys[5])]
+    if wide_init_std is not None:
+        starts.append(("wide multi", wide_init_std, keys[6], keys[7]))
+    for tag, init_std, k_ad, k_lb in starts:
+        for name, runner in (
+            ("Adam", lambda k, sd=init_std: run_adam_baseline(
+                prob.q0, prob.potential_fn, prob.constraint_fn, k,
+                n_restarts=opt_restarts, n_steps=adam_steps, lr=5e-3,
+                init_std=sd, penalty_k=penalty_k,
+            )),
+            ("L-BFGS-B", lambda k, sd=init_std: run_lbfgs_baseline(
+                prob.q0, prob.potential_fn, prob.constraint_fn, k,
+                n_restarts=opt_restarts, maxiter=lbfgs_maxiter,
+                init_std=sd, penalty_k=penalty_k,
+            )),
+        ):
+            t0 = time.perf_counter()
+            op = runner(k_ad if name == "Adam" else k_lb)
+            op_wall = time.perf_counter() - t0
+            valid = near_exact(op.final_samples)
+            op_mind, op_hits = check_self_intersections(op.final_samples, n_verts, prob.contact_pairs)
+            op_found, op_cov, op_counts = compute_branch_coverage(
+                op.final_samples, branch_fn, n_branches, valid_mask=valid
+            )
+            results.append(
+                BranchCoverageResult(
+                    problem_name=prob.name, method=f"{name} ({tag})", n_dofs=prob.n_dofs,
+                    n_constraints=prob.n_constraints, n_branches_total=n_branches,
+                    n_branches_found=op_found, coverage=op_cov, branch_counts=op_counts,
+                    wall_time_s=op_wall, max_constraint_residual=op.max_constraint_residual,
+                    max_tangent_residual=None, min_panel_distance=op_mind,
+                    n_self_intersections=op_hits, round_trips=None,
+                    notes=(
+                        f"R={opt_restarts}, init_std={init_std}, conv={op.n_converged}/{opt_restarts}, "
+                        f"near-branch={int(valid.sum())}/{opt_restarts}"
+                    ),
+                )
+            )
 
-    # 5. Multi-start L-BFGS-B
-    t0 = time.perf_counter()
-    lb = run_lbfgs_baseline(
-        prob.q0, prob.potential_fn, prob.constraint_fn, keys[5],
-        n_restarts=opt_restarts, maxiter=lbfgs_maxiter,
-        init_std=opt_init_std, penalty_k=penalty_k,
-    )
-    lb_wall = time.perf_counter() - t0
-    lb_mind, lb_hits = check_self_intersections(lb.final_samples, n_verts, prob.contact_pairs)
-    lb_found, lb_cov, lb_counts = compute_branch_coverage(lb.final_samples, branch_fn, n_branches)
-    results.append(
-        BranchCoverageResult(
-            problem_name=prob.name, method="L-BFGS-B (multi)", n_dofs=prob.n_dofs,
-            n_constraints=prob.n_constraints, n_branches_total=n_branches,
-            n_branches_found=lb_found, coverage=lb_cov, branch_counts=lb_counts,
-            wall_time_s=lb_wall, max_constraint_residual=lb.max_constraint_residual,
-            max_tangent_residual=None, min_panel_distance=lb_mind,
-            n_self_intersections=lb_hits, round_trips=None,
-            notes=f"R={opt_restarts}, init_std={opt_init_std}, conv={lb.n_converged}/{opt_restarts}",
+    if include_strong_baselines:
+        # 8. Parallel-Tempered Ambient RW-MCMC (DEO) on the EXACT same beta ladder
+        rw_per_swap = (
+            int(pt_rw_steps_per_swap)
+            if pt_rw_steps_per_swap is not None
+            else max(chmc_steps_per_swap * n_leapfrog, 12)
         )
-    )
+        t0 = time.perf_counter()
+        ptrw_s, _, _ptrw_acc, ptrw_sw, ptrw_c, ptrw_labels = run_parallel_tempering_rw_baseline(
+            prob.q0, prob.potential_fn, prob.constraint_fn, betas, keys[8],
+            n_rounds=n_rounds, n_chains=n_chains, rw_steps_per_swap=rw_per_swap,
+            penalty_k=penalty_k, swap_scheme="deo",
+        )
+        ptrw_s.block_until_ready()
+        ptrw_wall = time.perf_counter() - t0
+        ptrw_cold = np.asarray(ptrw_s[:, burn_in_rounds:, -1, :])
+        ptrw_mind, ptrw_hits = check_self_intersections(ptrw_cold, n_verts, prob.contact_pairs)
+        ptrw_found, ptrw_cov, ptrw_counts = compute_branch_coverage(ptrw_cold, branch_fn, n_branches)
+        ptrw_rt = int(count_round_trips(ptrw_labels).sum())
+        results.append(
+            BranchCoverageResult(
+                problem_name=prob.name, method="PT-RW-MCMC (DEO)", n_dofs=prob.n_dofs,
+                n_constraints=prob.n_constraints, n_branches_total=n_branches,
+                n_branches_found=ptrw_found, coverage=ptrw_cov, branch_counts=ptrw_counts,
+                wall_time_s=ptrw_wall, max_constraint_residual=float(ptrw_c),
+                max_tangent_residual=None, min_panel_distance=ptrw_mind,
+                n_self_intersections=ptrw_hits, round_trips=ptrw_rt,
+                notes=(
+                    f"K={n_replicas}, rw/swap={rw_per_swap}, k_pen={penalty_k:.0e}, "
+                    f"swap={np.round(np.asarray(ptrw_sw), 2).tolist()}"
+                ),
+            )
+        )
+
+        # 9. Global multi-start L-BFGS-B (R=64, large std=0.8, strictly filtered via near_exact)
+        t0 = time.perf_counter()
+        lb_g = run_lbfgs_baseline(
+            prob.q0, prob.potential_fn, prob.constraint_fn, keys[9],
+            n_restarts=global_opt_restarts, maxiter=max(lbfgs_maxiter, 400),
+            init_std=global_opt_std, penalty_k=penalty_k,
+        )
+        lb_g_wall = time.perf_counter() - t0
+        valid_lbg = near_exact(lb_g.final_samples)
+        lbg_mind, lbg_hits = check_self_intersections(lb_g.final_samples, n_verts, prob.contact_pairs)
+        lbg_found, lbg_cov, lbg_counts = compute_branch_coverage(
+            lb_g.final_samples, branch_fn, n_branches, valid_mask=valid_lbg
+        )
+        results.append(
+            BranchCoverageResult(
+                problem_name=prob.name, method="L-BFGS-B (global)", n_dofs=prob.n_dofs,
+                n_constraints=prob.n_constraints, n_branches_total=n_branches,
+                n_branches_found=lbg_found, coverage=lbg_cov, branch_counts=lbg_counts,
+                wall_time_s=lb_g_wall, max_constraint_residual=lb_g.max_constraint_residual,
+                max_tangent_residual=None, min_panel_distance=lbg_mind,
+                n_self_intersections=lbg_hits, round_trips=None,
+                notes=(
+                    f"R={global_opt_restarts}, init_std={global_opt_std}, "
+                    f"conv={lb_g.n_converged}/{global_opt_restarts}, "
+                    f"near-branch={int(valid_lbg.sum())}/{global_opt_restarts}"
+                ),
+            )
+        )
 
     if verbose:
         print(f"\n=== Branch Coverage: {prob.name} ({prob.n_dofs} DOFs, {n_branches} branches) ===")
@@ -864,19 +1056,20 @@ def run_penalty_sweep_benchmark(
     problem: BenchmarkProblem | None = None,
     penalty_ks: Sequence[float] = (1e4, 1e6, 1e8, 1e10),
     n_chains: int = 16,
-    n_samples: int = 300,
-    burn_in: int = 50,
-    n_leapfrog: int = 6,
+    n_samples: int = 500,
+    burn_in: int = 100,
+    n_leapfrog: int = 14,
     beta: float = 1.0,
-    newton_iters: int = 8,
+    newton_iters: int = 10,
+    step_jitter: float = 0.2,
     seed: int = 0,
     verbose: bool = True,
 ) -> List[PenaltySweepResult]:
-    """Compare RATTLE-CHMC against tuned ambient RW-MCMC as quadratic penalty ``k_pen`` increases.
+    """Compare converged RATTLE-CHMC against tuned ambient RW-MCMC as ``k_pen`` increases.
 
-    Demonstrates empirically how forcing ambient RW-MCMC toward RATTLE-CHMC's constraint
-    accuracy shrinks ``proposal_std ~ 1 / sqrt(k_pen)`` and freezes exploration (``obs_std``
-    and ``ESS/s`` collapse while ``R-hat`` blows up).
+    Reports physical Expected Squared Jump Distance per second (``ESJD/s``) and relative
+    variance recovery (``Var_est / Var_CHMC``), demonstrating why raw Geyer ESS/s is an
+    artifact on frozen chains while physical exploration collapses as ``O(1 / k_pen)``.
     """
     prob = build_miura_problem(1, 1) if problem is None else problem
     if burn_in >= n_samples:
@@ -886,18 +1079,23 @@ def run_penalty_sweep_benchmark(
     results: List[PenaltySweepResult] = []
     keys = jax.random.split(jax.random.PRNGKey(seed), 1 + 2 * len(penalty_ks))
 
-    # Reference RATTLE-CHMC (exact manifold, no penalty needed)
+    # Reference RATTLE-CHMC (exact manifold, converged R-hat < 1.05)
     dt = prob.default_chmc_dt
     (ch_s, ch_acc, ch_c, ch_t), ch_wall, _ = _compile_and_time(
         lambda k: _chmc_tuple(
             prob, k, n_samples=n_samples, n_chains=n_chains, step_size=dt,
             n_leapfrog=n_leapfrog, beta=beta, newton_iters=newton_iters,
+            step_jitter=step_jitter,
         ),
         keys[0],
     )
     obs_ch = prob.observable_fn(np.asarray(ch_s[:, burn_in:, :]))
     ess_ch = compute_ess(obs_ch)
+    ess_ref_ch = _loo_reference_ess(obs_ch) if obs_ch.shape[0] > 1 else None
     rhat_ch = compute_rhat(obs_ch)
+    esjd_ch = compute_esjd(obs_ch)
+    var_ch = float(np.var(obs_ch))
+    sec_per_step_ch = max(ch_wall, 1e-12) / float(n_samples)
     mind_ch, hits_ch = check_self_intersections(ch_s[:, burn_in:, :], n_verts, prob.contact_pairs)
     results.append(
         PenaltySweepResult(
@@ -915,6 +1113,10 @@ def run_penalty_sweep_benchmark(
             max_tangent_residual=float(ch_t),
             min_panel_distance=mind_ch,
             n_self_intersections=hits_ch,
+            ess_ref=ess_ref_ch,
+            esjd=esjd_ch,
+            esjd_per_sec=esjd_ch / sec_per_step_ch,
+            rel_var=1.0,
         )
     )
 
@@ -933,7 +1135,11 @@ def run_penalty_sweep_benchmark(
         )
         obs_rw = prob.observable_fn(np.asarray(rw_s[:, burn_in:, :]))
         ess_rw = compute_ess(obs_rw)
+        ess_ref_rw = compute_reference_ess(obs_rw, obs_ch)
         rhat_rw = compute_rhat(obs_rw)
+        esjd_rw = compute_esjd(obs_rw)
+        var_rw = float(np.var(obs_rw))
+        sec_per_step_rw = max(rw_wall, 1e-12) / float(n_samples)
         mind_rw, hits_rw = check_self_intersections(rw_s[:, burn_in:, :], n_verts, prob.contact_pairs)
         results.append(
             PenaltySweepResult(
@@ -951,6 +1157,10 @@ def run_penalty_sweep_benchmark(
                 max_tangent_residual=None,
                 min_panel_distance=mind_rw,
                 n_self_intersections=hits_rw,
+                ess_ref=ess_ref_rw,
+                esjd=esjd_rw,
+                esjd_per_sec=esjd_rw / sec_per_step_rw,
+                rel_var=var_rw / max(var_ch, 1e-18),
             )
         )
 
@@ -959,8 +1169,8 @@ def run_penalty_sweep_benchmark(
         for r in results:
             print(
                 f"  {r.method:20s}: step={r.step_param:.2e} acc={r.accept_rate:.3f} "
-                f"|c|={r.max_constraint_residual:.2e} obs_std={r.obs_std:.4f} "
-                f"ESS={r.ess:6.1f} ESS/s={r.ess_per_sec:7.1f} R-hat={r.rhat:.3f}"
+                f"|c|={r.max_constraint_residual:.2e} std={r.obs_std:.5f} relVar={r.rel_var:.2e} "
+                f"ESJD/s={r.esjd_per_sec:.4e} R-hat={r.rhat:.4f}"
             )
     return results
 
@@ -968,16 +1178,17 @@ def run_penalty_sweep_benchmark(
 def format_penalty_markdown(results: Sequence[PenaltySweepResult]) -> str:
     """Format penalty-sweep rows as a GitHub-flavored Markdown table."""
     lines = [
-        "| Method | Penalty `k_pen` | Step | Acc | Max `\\|c\\|` | Fold `std` | ESS | Wall (s) | ESS/s | R-hat | Min `d` |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Method | Penalty `k_pen` | Step | Acc | Max `\\|c\\|` | Fold `std` | ESS_ref | ESJD/s | R-hat | Min `d` |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in results:
         kp = f"`{r.penalty_k:.0e}`" if r.penalty_k is not None else "Exact (manifold)"
         rhat_str = f"{r.rhat:.3f}" if np.isfinite(r.rhat) else "nan"
+        er_str = f"{r.ess_ref:.1f}" if r.ess_ref is not None else "N/A"
         lines.append(
             f"| {r.method} | {kp} | `{r.step_param:.2e}` | {r.accept_rate:.3f} | "
-            f"`{r.max_constraint_residual:.2e}` | {r.obs_std:.5f} | {r.ess:.1f} | "
-            f"{r.wall_time_s:.3f} | {r.ess_per_sec:.2f} | {rhat_str} | {r.min_panel_distance:.4f} |"
+            f"`{r.max_constraint_residual:.2e}` | {r.obs_std:.5f} | {er_str} | "
+            f"`{r.esjd_per_sec:.2e}` | {rhat_str} | {r.min_panel_distance:.4f} |"
         )
     return "\n".join(lines)
 
@@ -990,16 +1201,17 @@ def format_penalty_markdown(results: Sequence[PenaltySweepResult]) -> str:
 def format_scaling_markdown(results: Sequence[ScalingResult]) -> str:
     """Format scaling benchmark rows as a GitHub-flavored Markdown table."""
     lines = [
-        "| Problem | DOFs | Constr | Method | Step | Acc | ESS | Wall (s) | ESS/s | R-hat | Max `\\|c\\|` | Max `\\|Jp\\|` | Min `d` | Hits |",
-        "| :--- | ---: | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Problem | DOFs | Constr | Method | Step | Acc | ESS | ESS_ref | ESJD/s | Wall (s) | R-hat | Max `\\|c\\|` | Max `\\|Jp\\|` | Min `d` | Hits |",
+        "| :--- | ---: | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in results:
         t_str = f"`{r.max_tangent_residual:.2e}`" if r.max_tangent_residual is not None else "N/A"
         rhat_str = f"{r.rhat:.3f}" if np.isfinite(r.rhat) else "nan"
+        er_str = f"{r.ess_ref:.1f}" if r.ess_ref is not None else "N/A"
         lines.append(
             f"| `{r.problem_name}` | {r.n_dofs} | {r.n_constraints} | {r.method} | "
-            f"`{r.step_param:.2e}` | {r.accept_rate:.3f} | {r.ess:.1f} | {r.wall_time_s:.3f} | "
-            f"{r.ess_per_sec:.2f} | {rhat_str} | `{r.max_constraint_residual:.2e}` | "
+            f"`{r.step_param:.2e}` | {r.accept_rate:.3f} | {r.ess:.1f} | {er_str} | "
+            f"`{r.esjd_per_sec:.2e}` | {r.wall_time_s:.3f} | {rhat_str} | `{r.max_constraint_residual:.2e}` | "
             f"{t_str} | {r.min_panel_distance:.4f} | {r.n_self_intersections} |"
         )
     return "\n".join(lines)
@@ -1043,8 +1255,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run manifold-chmc Phase 4 benchmarks.")
     parser.add_argument("--mode", choices=["all", "scaling", "branches", "penalty"], default="all")
     parser.add_argument("--n-chains", type=int, default=8)
-    parser.add_argument("--n-samples", type=int, default=120)
-    parser.add_argument("--burn-in", type=int, default=20)
+    parser.add_argument("--n-samples", type=int, default=1000)
+    parser.add_argument("--n-leapfrog", type=int, default=8)
+    parser.add_argument("--burn-in", type=int, default=200)
+    parser.add_argument("--step-jitter", type=float, default=0.2)
+    parser.add_argument("--use-verlet-above", type=int, default=200)
     parser.add_argument("--stories", type=int, nargs="+", default=[1, 2])
     parser.add_argument("--out-json", type=str, default=None)
     args = parser.parse_args()
@@ -1055,7 +1270,12 @@ def main() -> None:
 
     if args.mode in ("all", "scaling"):
         scaling = run_scaling_benchmark(
-            n_chains=args.n_chains, n_samples=args.n_samples, burn_in=args.burn_in
+            n_chains=args.n_chains,
+            n_samples=args.n_samples,
+            n_leapfrog=args.n_leapfrog,
+            burn_in=args.burn_in,
+            step_jitter=args.step_jitter,
+            use_verlet_above_dofs=args.use_verlet_above if args.use_verlet_above > 0 else None,
         )
         print("\n" + format_scaling_markdown(scaling))
 

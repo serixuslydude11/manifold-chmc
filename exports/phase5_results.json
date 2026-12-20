@@ -2066,5 +2066,71 @@
       "is_watertight": true,
       "volume_mm3": 21203.06
     }
+  },
+  "kresling_same_thick_physics_eval": {
+    "theta_zero_in_thick_physics": {
+      "thickness": 0.16,
+      "kappa": 500.0,
+      "h_dep": 1.7994912027824956,
+      "h_col": 1.254713936890433,
+      "stroke": 0.5447772658920627,
+      "energy_dep": 5.31926564185025,
+      "energy_col": 69.95585205725081,
+      "energy_gap": 64.63658641540056,
+      "ipc_contact_energy_col": 12.556025893847124,
+      "min_panel_distance_col": 0.07162756039010756,
+      "vert_dihedral_deg_col": -173.9303592548719,
+      "true_objective_loss": 2087.8843232428885,
+      "max_constraint_residual": 4.440892098500626e-16,
+      "converged": true
+    },
+    "theta_ipc_in_thick_physics": {
+      "thickness": 0.16,
+      "kappa": 500.0,
+      "h_dep": 1.5702410104794864,
+      "h_col": 1.071406246181569,
+      "stroke": 0.4988347642979174,
+      "energy_dep": 2.4731907599245875,
+      "energy_col": 2.3597658117795954,
+      "energy_gap": -0.11342494814499204,
+      "ipc_contact_energy_col": 0.28850576968437225,
+      "min_panel_distance_col": 0.13239897907936543,
+      "vert_dihedral_deg_col": -168.04725827955815,
+      "true_objective_loss": -0.9850138729027946,
+      "max_constraint_residual": 4.884981308350689e-15,
+      "converged": true
+    }
+  },
+  "same_thick_physics_eval": {
+    "theta_zero_in_thick_physics": {
+      "thickness": 0.25,
+      "kappa": 500.0,
+      "r_max_crimped": 1.1155731562049214,
+      "r_rms_crimped": 0.9791671641090502,
+      "r_in_crimped": 0.17421705402138832,
+      "area_compaction_pct": 35.840171091604574,
+      "actuation_norm_sq": 9.537524510871535,
+      "ipc_contact_energy": 0.029016120429990893,
+      "min_panel_distance_crimped": 0.24450346684500923,
+      "vert_dihedral_deg_crimped": -165.8475079295577,
+      "true_objective_loss": 1.2448940705955058,
+      "max_constraint_residual": 3.3306690738754696e-16,
+      "converged": true
+    },
+    "theta_ipc_in_thick_physics": {
+      "thickness": 0.25,
+      "kappa": 500.0,
+      "r_max_crimped": 1.1163538043203092,
+      "r_rms_crimped": 0.9799145223344679,
+      "r_in_crimped": 0.17547818366491397,
+      "area_compaction_pct": 35.75034502551835,
+      "actuation_norm_sq": 4.665800465235924,
+      "ipc_contact_energy": 0.006287388525937904,
+      "min_panel_distance_crimped": 0.24624581642042603,
+      "vert_dihedral_deg_crimped": -165.74453044258829,
+      "true_objective_loss": 1.100206485039066,
+      "max_constraint_residual": 2.220446049250313e-16,
+      "converged": true
+    }
   }
 }

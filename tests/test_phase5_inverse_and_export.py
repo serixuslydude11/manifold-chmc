@@ -288,6 +288,16 @@ def test_kresling_free_energy_and_thickness_ift_inverse_design():
     assert np.all(phi_zero_vert > 150.0)  # crossed past -180 deg into self-intersecting branch
     assert np.all(phi_thick_vert < -140.0)  # stays cleanly on physical non-intersecting branch
 
+    # Non-tautological same-thick-physics evaluation: evaluate BOTH theta_zero and theta_IPC
+    # inside the exact same real finite-thickness (kappa=500) physical model
+    from manifold_chmc.design import evaluate_kresling_under_thick_physics
+
+    ev_k_zero = evaluate_kresling_under_thick_physics(r_zero.theta_opt, thickness=0.16, kappa=500.0)
+    ev_k_ipc = evaluate_kresling_under_thick_physics(r_thick.theta_opt, thickness=0.16, kappa=500.0)
+    assert ev_k_zero["converged"] and ev_k_ipc["converged"]
+    assert abs(ev_k_zero["energy_gap"]) > 20.0 * abs(ev_k_ipc["energy_gap"])
+    assert ev_k_ipc["true_objective_loss"] < ev_k_zero["true_objective_loss"] - 100.0
+
     # Odd-sided Kresling (n_sides=5) regression check for non-diametral chord rest lengths
     r_pent = optimize_kresling_thickness_ift(
         thickness=0.12, kappa=500.0, n_sides=5, h_dep_init=1.65, tw_dep_init=20.0,
@@ -436,6 +446,16 @@ def test_stent_ift_inverse_design_zero_vs_finite_thickness():
     assert s_thick.min_panel_distance_during_opt > 0.22
     assert s_thick.vert_dihedral_deg_crimped < -140.0
     assert s_thick.q_trajectory.shape == (27, 20, 3)
+
+    # 3. Non-tautological same-thick-physics evaluation of theta_zero vs. theta_IPC
+    from manifold_chmc.design import evaluate_stent_under_thick_physics
+
+    ev_zero = evaluate_stent_under_thick_physics(s_zero.theta_opt, thickness=0.25, kappa=500.0, n_circ=4)
+    ev_ipc = evaluate_stent_under_thick_physics(s_thick.theta_opt, thickness=0.25, kappa=500.0, n_circ=4)
+    assert ev_zero["converged"] and ev_ipc["converged"]
+    assert ev_ipc["true_objective_loss"] < ev_zero["true_objective_loss"] - 0.10
+    assert ev_zero["actuation_norm_sq"] > 1.8 * ev_ipc["actuation_norm_sq"]
+    assert ev_zero["ipc_contact_energy"] > 3.0 * ev_ipc["ipc_contact_energy"]
 
 
 def test_publication_static_figures_generation(tmp_path: Path):

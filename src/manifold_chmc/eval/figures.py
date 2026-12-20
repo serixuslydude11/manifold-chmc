@@ -100,14 +100,17 @@ def plot_fig1_scaling_and_penalty(
     ax1.semilogy(dofs_c, c_chmc, "o-", color=C_BLUE, lw=2.2, ms=6.5, label=r"RATTLE-CHMC: $\max\|c(q)\|_\infty$")
     ax1.axhline(1e-6, color=C_GREEN, ls=":", lw=1.4, label=r"Invariant threshold ($10^{-6}$)")
 
+    orders = int(round(np.log10(min(c_rw) / max(c_chmc))))
+    max_rhat_ch = max(r["rhat"] for r in chmc)
     ax1.annotate(
-        "13 orders of magnitude tighter\n(0 self-intersections @ 243 DOFs)",
-        xy=(147, 1.1e-15),
-        xytext=(55, 2e-13),
+        f"~{orders} orders of magnitude tighter\n"
+        f"(R-hat ≤ {max_rhat_ch:.3f}, 0 hits @ {dofs_c[-1]} DOFs)",
+        xy=(147, c_chmc[-2]),
+        xytext=(38, 1.5e-14),
         fontsize=8.0,
         color=C_BLUE,
         arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
-        bbox={"boxstyle": "round,pad=0.25", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.9},
+        bbox={"boxstyle": "round,pad=0.25", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.92},
     )
     ax1.set_xlabel("Ambient Dimension (DOFs)")
     ax1.set_ylabel("Max Manifold / Tangent Residual (log scale)")
@@ -151,10 +154,14 @@ def plot_fig1_scaling_and_penalty(
     )
 
     ratio = ref_chmc["obs_std"] / stds[-1]
+    c_ratio = cs[-1] / ref_chmc["max_constraint_residual"]
+    c_exp = int(np.floor(np.log10(c_ratio)))
+    c_mant = c_ratio / (10.0**c_exp)
     ax2.annotate(
-        f"Frozen at $q_0$ ($k=10^{{10}}$):\n{ratio:,.0f}$\\times$ less exploration,\nyet $3.6\\times 10^6\\times$ looser $|c|$",
+        f"Frozen at $q_0$ ($k=10^{{10}}$):\n{ratio:,.0f}$\\times$ less exploration,\n"
+        f"yet ${c_mant:.1f}\\times 10^{{{c_exp}}}\\times$ looser $|c|$",
         xy=(ks[-1], stds[-1]),
-        xytext=(2.5e6, 2.5e-8),
+        xytext=(1.8e6, 2.5e-8),
         fontsize=8.0,
         color=C_DARK,
         arrowprops={"arrowstyle": "->", "color": C_DARK, "lw": 1.1},
@@ -180,12 +187,21 @@ def plot_fig2_branch_discovery(
     p4 = json.loads(Path(phase4_json).read_text(encoding="utf-8"))
     branches = p4["branches"]
 
-    methods = ["PT-CHMC (DEO)", "RATTLE-CHMC", "RW-MCMC", "Adam (multi)", "L-BFGS-B (multi)"]
-    short_labels = ["PT-CHMC\n(DEO)", "RATTLE-\nCHMC", "RW-\nMCMC", "Adam\n(multi)", "L-BFGS-B\n(multi)"]
     s1_map = {r["method"]: r for r in branches if r["problem_name"] == "kresling_s1_n4"}
     s2_map = {r["method"]: r for r in branches if r["problem_name"] == "kresling_s2_n4"}
+    methods = ["PT-CHMC (DEO)", "RATTLE-CHMC", "RW-MCMC", "Adam (multi)", "L-BFGS-B (multi)"]
+    short_labels = ["PT-CHMC\n(DEO)", "RATTLE-\nCHMC", "RW-\nMCMC", "Adam\n(local)", "L-BFGS-B\n(local)"]
+    if "PT-RW-MCMC (DEO)" in s1_map and "PT-RW-MCMC (DEO)" in s2_map:
+        methods.insert(1, "PT-RW-MCMC (DEO)")
+        short_labels.insert(1, "PT-RW\n(DEO)")
+    if "L-BFGS-B (global)" in s1_map and "L-BFGS-B (global)" in s2_map:
+        methods.append("L-BFGS-B (global)")
+        short_labels.append("L-BFGS-B\n(R=64)")
+    elif "L-BFGS-B (wide multi)" in s1_map and "L-BFGS-B (wide multi)" in s2_map:
+        methods.append("L-BFGS-B (wide multi)")
+        short_labels.append("L-BFGS-B\n(wide)")
 
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15.0, 4.4))
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15.4, 4.5))
 
     # Panel A: Grouped bar chart of branch coverage (%)
     x = np.arange(len(methods))
@@ -222,11 +238,11 @@ def plot_fig2_branch_discovery(
         )
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(short_labels, fontsize=8.0)
+    ax1.set_xticklabels(short_labels, fontsize=7.5)
     ax1.set_ylabel("Multi-Stable Branch Coverage (%)")
-    ax1.set_ylim(0, 118)
+    ax1.set_ylim(0, 126)
     ax1.set_title("(A) Multi-Stable Snapping Discovery")
-    ax1.legend(loc="upper right", frameon=True, framealpha=0.92, fontsize=7.6)
+    ax1.legend(loc="upper center", frameon=True, framealpha=0.92, fontsize=7.4, ncol=1)
 
     # Panel B: S=2 PT-CHMC cold branch counts
     pt_s1 = s1_map["PT-CHMC (DEO)"]
@@ -264,7 +280,7 @@ def plot_fig2_branch_discovery(
 
     sw1 = _parse_swaps(pt_s1.get("notes", ""))
     sw2 = _parse_swaps(pt_s2.get("notes", ""))
-    ax3.axhspan(45.0, 65.0, color=C_GREEN, alpha=0.10, label="Optimal DEO mixing band (45–65%)")
+    ax3.axhspan(45.0, 65.0, color=C_GREEN, alpha=0.10, label="Optimal DEO band (45–65%)")
     if sw1:
         ax3.plot(
             np.arange(1, len(sw1) + 1),
@@ -273,24 +289,37 @@ def plot_fig2_branch_discovery(
             color=C_SKY,
             lw=2.0,
             ms=6.0,
-            label=f"S=1 (K=6, {pt_s1['round_trips']} round trips)",
+            label=f"PT-CHMC S=1 (K=6, {pt_s1['round_trips']} RT)",
         )
     if sw2:
         ax3.plot(
             np.arange(1, len(sw2) + 1),
             sw2,
             "o-",
-            color=C_VERMILION,
+            color=C_BLUE,
             lw=2.2,
             ms=6.5,
-            label=f"S=2 (K=8, {pt_s2['round_trips']} round trips)",
+            label=f"PT-CHMC S=2 (K=8, {pt_s2['round_trips']} RT)",
         )
+    if "PT-RW-MCMC (DEO)" in s2_map:
+        ptrw_s2 = s2_map["PT-RW-MCMC (DEO)"]
+        sw_rw2 = _parse_swaps(ptrw_s2.get("notes", ""))
+        if sw_rw2:
+            ax3.plot(
+                np.arange(1, len(sw_rw2) + 1),
+                sw_rw2,
+                "^:",
+                color=C_VERMILION,
+                lw=1.9,
+                ms=6.0,
+                label=f"PT-RW-MCMC S=2 (K=8, {ptrw_s2['round_trips']} RT)",
+            )
     ax3.set_xticks(np.arange(1, max(len(sw1), len(sw2)) + 1))
     ax3.set_xlabel(r"Adjacent Replica Pair $(k, k+1)$")
     ax3.set_ylabel("Replica-Exchange Acceptance Rate (%)")
-    ax3.set_ylim(20, 82)
+    ax3.set_ylim(0, 84)
     ax3.set_title("(C) DEO Replica-Exchange Swap Ladders")
-    ax3.legend(loc="lower center", frameon=True, framealpha=0.94, fontsize=7.6)
+    ax3.legend(loc="center right", bbox_to_anchor=(0.99, 0.45), frameon=True, framealpha=0.95, fontsize=7.2)
 
     fig.tight_layout(w_pad=2.0)
     return _save_fig(fig, Path(out_dir) / "fig2_branch_discovery")
@@ -362,11 +391,17 @@ def plot_fig3_inverse_design(
     ax2.plot(s_t, dt, "o-", color=C_BLUE, lw=2.2, ms=4.5, label=rf"Finite-thickness IPC ($\kappa={int(it['kappa'])}$)")
 
     min_idx = int(np.argmin(dz))
+    k_same = p5.get("kresling_same_thick_physics_eval")
+    extra_k = ""
+    if k_same:
+        gz = k_same["theta_zero_in_thick_physics"]["energy_gap"]
+        gi = k_same["theta_ipc_in_thick_physics"]["energy_gap"]
+        extra_k = f"\nSame thick sim: $\\Delta U={gz:+.1f}$ vs ${gi:+.2f}$"
     ax2.annotate(
-        f"Passes through 0\n($d={dz[min_idx]:.4f}$, inverts\n$-180^\\circ \\to +174.5^\\circ$)",
+        f"Passes through 0 ($d={dz[min_idx]:.4f}$,\ninverts $-180^\\circ \\to +174.5^\\circ$){extra_k}",
         xy=(min_idx, dz[min_idx]),
-        xytext=(12.5, 0.084),
-        fontsize=7.4,
+        xytext=(10.2, 0.082),
+        fontsize=7.0,
         color=C_VERMILION,
         arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.1},
         bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.96},
@@ -394,11 +429,19 @@ def plot_fig3_inverse_design(
     ax3.annotate("Deployed\n($\\psi=35^\\circ$)", xy=(rz[0], dz_st[0]), xytext=(1.39, 0.56), fontsize=7.6, color=C_DARK,
                  arrowprops={"arrowstyle": "->", "color": C_DARK, "lw": 0.9})
 
+    st_same = st.get("same_thick_physics_eval")
+    extra_s = ""
+    if st_same:
+        az = st_same["theta_zero_in_thick_physics"]["actuation_norm_sq"]
+        ai = st_same["theta_ipc_in_thick_physics"]["actuation_norm_sq"]
+        ez = st_same["theta_zero_in_thick_physics"]["ipc_contact_energy"]
+        ei = st_same["theta_ipc_in_thick_physics"]["ipc_contact_energy"]
+        extra_s = f"\nSame thick sim: {az / ai:.1f}$\\times$ less act.,\n{ez / ei:.1f}$\\times$ less contact E"
     ax3.annotate(
-        f"Safe crimp arrest:\nArea $-{st_st['area_compaction_pct']:.1f}\\%$\n$d={st_st['min_panel_distance_crimped']:.3f}$",
+        f"Safe crimp arrest:\nArea $-{st_st['area_compaction_pct']:.1f}\\%$, $d={st_st['min_panel_distance_crimped']:.3f}${extra_s}",
         xy=(rf[-1], df_st[-1]),
-        xytext=(0.94, 0.34),
-        fontsize=7.5,
+        xytext=(1.04, 0.34),
+        fontsize=7.0,
         color=C_BLUE,
         arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
         bbox={"boxstyle": "round,pad=0.22", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.96},
@@ -413,7 +456,7 @@ def plot_fig3_inverse_design(
         bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.96},
     )
 
-    ax3.invert_xaxis()  # Crimping progresses left -> right (shrinking outer radius)
+    ax3.set_xlim(1.44, 0.64)
     ax3.set_xlabel(r"Crimped Outer Radius $R_{\max}$ (shrinking $\longrightarrow$)")
     ax3.set_ylabel(r"Min Panel Clearance $d_{\min}$")
     ax3.set_ylim(-0.03, 0.84)
@@ -524,14 +567,14 @@ def plot_fig4_crease_patterns(
     _draw_unfolded_on_ax(
         axes[0, 0],
         kres_base,
-        title="(A) Kresling — Zero-Thickness IFT Baseline (Jams)",
+        title="(A) Kresling — Zero-Thickness Baseline (Predicted to Jam)",
         subtitle=f"d_col={iz['min_panel_distance_col']:.3f} (min={iz['min_panel_distance_during_opt']:.4f}, inverts), stroke={iz['stroke']:.3f}",
         q=q_kres_zero,
     )
     _draw_unfolded_on_ax(
         axes[0, 1],
         kres_base,
-        title="(B) Kresling — Finite-Thickness IPC+IFT (Clean Snap)",
+        title="(B) Kresling — Finite-Thickness IPC+IFT (Predicted to Snap)",
         subtitle=f"d_col={it['min_panel_distance_col']:.3f} (safe), stroke={it['stroke']:.3f}, |c|={it['max_constraint_residual']:.1e}",
         q=q_kres_thick,
     )
@@ -584,9 +627,12 @@ def plot_fig5_verlet_and_s3(
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.6))
 
-    # Panel A: Wall time vs DOFs (dense all-pairs vs exact Verlet + chord-Newton)
+    # Panel A: Wall time vs DOFs (dense all-pairs vs exact Verlet + chord-Newton, matched 8x120 steps)
     dense_rows = sorted(
-        [r for r in p4["scaling"] if r["method"] == "RATTLE-CHMC" and r["n_dofs"] >= 75],
+        [
+            r for r in p4.get("scaling_120step_timing", p4["scaling"])
+            if r["method"] == "RATTLE-CHMC" and r["n_dofs"] >= 75
+        ],
         key=lambda r: r["n_dofs"],
     )
     verlet_rows = sorted(vj["verlet_scaling"], key=lambda r: r["n_dofs"])
@@ -630,7 +676,9 @@ def plot_fig5_verlet_and_s3(
     ax1.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=7.6)
 
     # Panel B: 3-story Kresling tower (48 DOFs, 2^3 = 8 branches) cold occupancy
-    pt_s3 = next(r for r in s3["branches_s3"] if r["method"] == "PT-CHMC (DEO)")
+    s3_rows = s3["branches_s3"]
+    s3_map = {r["method"]: r for r in s3_rows}
+    pt_s3 = s3_map["PT-CHMC (DEO)"]
     branch_names = ["DDD", "DDC", "DCD", "DCC", "CDD", "CDC", "CCD", "CCC"]
     counts = [pt_s3["branch_counts"][str(i)] for i in range(8)]
     total = sum(counts)
@@ -640,7 +688,7 @@ def plot_fig5_verlet_and_s3(
     for bar, c in zip(bars, counts):
         ax2.text(
             bar.get_x() + bar.get_width() / 2,
-            c + 14,
+            c + 12,
             f"{c}",
             ha="center",
             va="bottom",
@@ -648,21 +696,41 @@ def plot_fig5_verlet_and_s3(
             fontweight="bold",
         )
 
+    notes_s3 = pt_s3.get("notes", "")
+    k_match = re.search(r"K=(\d+)", notes_s3)
+    k_str = f"K={k_match.group(1)}" if k_match else "DEO"
+    sw_match = re.search(r"swap=\[([^\]]+)\]", notes_s3)
+    if sw_match:
+        sw_vals = [100.0 * float(tok.strip()) for tok in sw_match.group(1).split(",")]
+        sw_str = f"swap {min(sw_vals):.0f}–{max(sw_vals):.0f}%"
+    else:
+        sw_str = ""
+    if "L-BFGS-B (global)" in s3_map:
+        lg = s3_map["L-BFGS-B (global)"]
+        base_line = (
+            f"PT-RW & local baselines: 1/8 · L-BFGS-B (R=64): "
+            f"{lg['n_branches_found']}/{lg['n_branches_total']} ({100.0 * lg['coverage']:.0f}%)"
+        )
+    else:
+        n_base = len(s3_rows) - 1
+        base_line = f"All {n_base} baselines: ≤1/8 (trapped at DDD)"
+
     ax2.annotate(
-        f"PT-CHMC (DEO, K=10): 8/8 (100%)\nAll 4 baselines: 1/8 (12.5%, trapped at DDD)\n"
-        f"{pt_s3['round_trips']} round trips · swap 52–57% · |c|=1.0e-11 · 0 hits",
+        f"PT-CHMC (DEO, {k_str}): {pt_s3['n_branches_found']}/{pt_s3['n_branches_total']} (100%)\n"
+        f"{base_line}\n"
+        f"{pt_s3['round_trips']} round trips · {sw_str} · |c|={pt_s3['max_constraint_residual']:.1e} · {pt_s3['n_self_intersections']} hits",
         xy=(0.98, 0.96),
         xycoords="axes fraction",
         ha="right",
         va="top",
-        fontsize=7.6,
+        fontsize=7.4,
         color=C_DARK,
         bbox={"boxstyle": "round,pad=0.30", "fc": "#FFF7EC", "ec": C_ORANGE, "alpha": 0.96},
     )
     ax2.set_xlabel("Topological Multi-Stable Branch (3-Story Kresling, 48 DOFs)")
     ax2.set_ylabel(f"Cold-Replica Samples (total = {total})")
-    ax2.set_ylim(0, max(counts) * 1.28)
-    ax2.set_title("(B) 3-Story Kresling 8-Branch Discovery (8/8 vs. 1/8 Baselines)")
+    ax2.set_ylim(0, max(counts) * 1.32)
+    ax2.set_title("(B) 3-Story Kresling 8-Branch Discovery (8/8 vs. Baselines)")
 
     fig.tight_layout(w_pad=2.0)
     return _save_fig(fig, Path(out_dir) / "fig5_verlet_scaling_and_s3_tower")

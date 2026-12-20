@@ -285,20 +285,35 @@ def _chmc_step_cached(
     tol: float,
     rev_tol: float,
     reg: float,
+    step_jitter: float = 0.0,
 ):
-    """Execute one reversible RATTLE-CHMC MH step reusing cached (u, grad U, J, L, c_res)."""
+    """Execute one reversible RATTLE-CHMC MH step reusing cached (u, grad U, J, L, c_res).
+
+    When ``step_jitter > 0``, draws a symmetric uniform multiplier in
+    ``[1 - step_jitter, 1 + step_jitter]`` independently per proposal (Neal 2011, Sec. 4.2),
+    preserving exact detailed balance while eliminating harmonic-oscillator U-turn resonance.
+    """
     k_mom, k_acc = jax.random.split(step_key)
+    if step_jitter > 0.0:
+        k_jit = jax.random.fold_in(step_key, 1)
+        jitter_mult = jax.random.uniform(
+            k_jit, shape=(), dtype=q_cur.dtype, minval=1.0 - step_jitter, maxval=1.0 + step_jitter
+        )
+        dt_eff = step_size * jitter_mult
+    else:
+        dt_eff = step_size
+
     p_raw = jax.random.normal(k_mom, shape=q_cur.shape, dtype=q_cur.dtype)
     p_cur = _project_with_cho(p_raw, J_cur, L_cur)
 
     H0 = beta * u_cur + 0.5 * jnp.sum(p_cur * p_cur)
     q_prop, p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop, ok_fwd = _rattle_trajectory_fsal(
         q_cur, p_cur, u_cur, g_cur, J_cur, L_cur, c_res_cur,
-        beta, vg_fn, jac_c, constraint_fn, step_size, n_leapfrog, newton_iters, tol, reg,
+        beta, vg_fn, jac_c, constraint_fn, dt_eff, n_leapfrog, newton_iters, tol, reg,
     )
     q_back, p_back, _, _, _, _, _, ok_rev = _rattle_trajectory_fsal(
         q_prop, -p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop,
-        beta, vg_fn, jac_c, constraint_fn, step_size, n_leapfrog, newton_iters, tol, reg,
+        beta, vg_fn, jac_c, constraint_fn, dt_eff, n_leapfrog, newton_iters, tol, reg,
     )
     rev_ok = (
         ok_fwd
@@ -373,8 +388,11 @@ def run_chmc_chains(
     tol: float = 1e-9,
     rev_tol: float = 1e-5,
     reg: float = 1e-12,
+    step_jitter: float = 0.0,
 ) -> CHMCStats:
     """Run n_chains parallel RATTLE CHMC chains via jax.vmap + jax.jit."""
+    if not (0.0 <= step_jitter < 1.0):
+        raise ValueError(f"step_jitter ({step_jitter}) must be in [0, 1).")
     beta_val = jnp.asarray(beta, dtype=q_init.dtype)
     dt_val = jnp.asarray(step_size, dtype=q_init.dtype)
 
@@ -401,6 +419,7 @@ def run_chmc_chains(
             q_next, u_next, g_next, J_next, L_next, acc, c_res, t_res = _chmc_step_cached(
                 q_cur, u_cur, g_cur, J_cur, L_cur, c_cur, beta_val, dt_val, step_key,
                 vg_fn, jac_c, constraint_fn, n_leapfrog, newton_iters, tol, rev_tol, reg,
+                step_jitter=step_jitter,
             )
             return (q_next, u_next, g_next, J_next, L_next, c_res), (q_next, acc, c_res, t_res)
 
@@ -439,6 +458,7 @@ def run_verlet_chmc_chains(
     rev_tol: float = 1e-5,
     reg: float = 1e-12,
     mollifier_factor: float = 1e-3,
+    step_jitter: float = 0.0,
 ) -> VerletCHMCStats:
     """Exact Verlet-skin broad-phase RATTLE-CHMC for high-DOF origami meshes (200-1000+ DOFs).
 
@@ -457,6 +477,8 @@ def run_verlet_chmc_chains(
         ipc_contact_energy,
     )
 
+    if not (0.0 <= step_jitter < 1.0):
+        raise ValueError(f"step_jitter ({step_jitter}) must be in [0, 1).")
     if skin <= 0.0:
         raise ValueError(f"skin ({skin}) must be positive.")
     if chunk_size < 1 or n_samples < 1:
@@ -531,12 +553,12 @@ def run_verlet_chmc_chains(
                 gap = jnp.maximum(0.0, jnp.maximum(v_min - q3, q3 - v_max))
                 return jnp.max(jnp.sqrt(jnp.sum(gap * gap, axis=-1)))
 
-            def _traj_with_disp(q0, p0, u0, g0, J0, L0, c0):
+            def _traj_with_disp(q0, p0, u0, g0, J0, L0, c0, dt_eff):
                 def body(_, carry):
                     q, p, _u, g, J, L, _cr, ok, md = carry
                     q_n, p_n, u_n, g_n, J_n, L_n, cr_n, step_ok = _rattle_step_fsal(
                         q, p, -beta_val * g, J, L, beta_val, vg_fn, jac_c, constraint_fn,
-                        dt_val, newton_iters, tol, reg,
+                        dt_eff, newton_iters, tol, reg,
                     )
                     md_n = jnp.maximum(md, _box_excursion(q_n))
                     return (q_n, p_n, u_n, g_n, J_n, L_n, cr_n, ok & step_ok, md_n)
@@ -555,15 +577,22 @@ def run_verlet_chmc_chains(
                 def mh_step(carry, step_key):
                     q_cur, u_cur, g_cur, J_cur, L_cur, c_cur = carry
                     k_mom, k_acc = jax.random.split(step_key)
+                    if step_jitter > 0.0:
+                        k_jit = jax.random.fold_in(step_key, 1)
+                        dt_eff = dt_val * jax.random.uniform(
+                            k_jit, shape=(), dtype=dtype, minval=1.0 - step_jitter, maxval=1.0 + step_jitter
+                        )
+                    else:
+                        dt_eff = dt_val
                     p_raw = jax.random.normal(k_mom, shape=q_cur.shape, dtype=dtype)
                     p_cur = _project_with_cho(p_raw, J_cur, L_cur)
                     H0 = beta_val * u_cur + 0.5 * jnp.sum(p_cur * p_cur)
 
                     q_prop, p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop, ok_fwd, md_f = _traj_with_disp(
-                        q_cur, p_cur, u_cur, g_cur, J_cur, L_cur, c_cur
+                        q_cur, p_cur, u_cur, g_cur, J_cur, L_cur, c_cur, dt_eff
                     )
                     q_back, p_back, _, _, _, _, _, ok_rev, md_r = _traj_with_disp(
-                        q_prop, -p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop
+                        q_prop, -p_prop, u_prop, g_prop, J_prop, L_prop, c_res_prop, dt_eff
                     )
                     rev_ok = (
                         ok_fwd
@@ -803,6 +832,7 @@ def run_parallel_tempering_chmc(
     tol: float = 1e-9,
     rev_tol: float = 1e-5,
     reg: float = 1e-12,
+    step_jitter: float = 0.0,
 ) -> ParallelTemperingStats:
     """Run ``n_chains`` independent multi-temperature parallel-tempering RATTLE CHMC ensembles.
 
@@ -838,6 +868,8 @@ def run_parallel_tempering_chmc(
         raise ValueError(f"chmc_steps_per_swap ({chmc_steps_per_swap}) must be >= 1.")
     if swap_scheme not in ("deo", "seo"):
         raise ValueError(f"swap_scheme must be 'deo' or 'seo', got {swap_scheme!r}.")
+    if not (0.0 <= step_jitter < 1.0):
+        raise ValueError(f"step_jitter ({step_jitter}) must be in [0, 1).")
 
     dtype = q_init.dtype
     betas_arr = jnp.asarray(betas, dtype=dtype)
@@ -878,6 +910,7 @@ def run_parallel_tempering_chmc(
         return _chmc_step_cached(
             q_cur, u_cur, g_cur, J_cur, L_cur, c_cur, beta, dt, r_key,
             vg_fn, jac_c, constraint_fn, n_leapfrog, newton_iters, tol, rev_tol, reg,
+            step_jitter=step_jitter,
         )
 
     vmap_chmc = jax.vmap(_one_replica_step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0))

@@ -6,51 +6,61 @@ A \$0-budgetpure-math/simulation engine in **JAX** (`float64`) combining differe
 
 ## Quick Start
 ```bash
-# Run the full 32-test verification suite (Phases 0-5 + Verlet + stent + figures)
+# Run the full 33-test verification suite (Phases 0-5 + Verlet + stent + figures + reference ESS/ESJD + thick-physics eval)
 .venv/bin/pytest -v -s
 
-# Run Phase 4 scaling (12 -> 243 DOFs) & multi-stable branch-coverage benchmarks
+# Run converged Phase 4 scaling (12 -> 243 DOFs) & 9-method multi-stable branch-coverage benchmarks
 PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.benchmarks --mode all --out-json docs/phase4_benchmarks.json
 
-# Run penalty-matched RW-MCMC collapse sweep (k_pen = 1e4 -> 1e10 vs RATTLE-CHMC)
+# Run converged penalty-matched RW-MCMC collapse sweep (k_pen = 1e4 -> 1e10 vs RATTLE-CHMC)
 PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.benchmarks --mode penalty --out-json docs/penalty_sweep.json
 
-# Run Phase 5 Kresling + 60-DOF stent inverse design & generate .svg.stland Plotly .html exports
+# Run Phase 5 Kresling + 60-DOF stent inverse designsame-thick-physics eval & .svg/.stl/.html exports
 PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.design.inverse --out-dir exports
 
-# Regenerate all 4 publication-quality static figures (300 DPI PNG + vector SVG)
+# Regenerate all 5 publication-quality static figures (300 DPI PNG + vector SVG)
 PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.figures --out-dir exports/figures
 ```
 
 ## Key Verified Results (Apple Silicon `arm64`Python 3.15.0JAX 0.12.1`float64`)
 
-### 1. Multi-Stable Branch Coverage (`Kresling` TowersAll Initialized Strictly in Deployed State)
-| Problem | DOFs | Method | Branches | Coverage | Max `\|c(q)\|` | Max `\|J(q)p\|` | Min Panel `d` | Hits | Round Trips |
-| :--- | ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `kresling_s1_n4` | 24 | **`PT-CHMC (DEO)`** | **2/2** | **100.0%** | `6.66e-16` | `4.19e-12` | `0.0859` | **0** | 123 |
-| `kresling_s1_n4` | 24 | `RATTLE-CHMC` / `RW-MCMC` / `Adam` / `L-BFGS-B` | 1/2 | 50.0% | `6.66e-16`–`2.22e-02` | `3.71e-12` / N/A | `0.5868`–`0.6488` | 0 | N/A |
-| `kresling_s2_n4` | 36 | **`PT-CHMC (DEO)`** | **4/4** | **100.0%** | `1.11e-15` | `6.56e-12` | `0.0720` | **0** | 90 |
-| `kresling_s2_n4` | 36 | `RATTLE-CHMC` / `RW-MCMC` / `Adam` / `L-BFGS-B` | 1/4 | 25.0% | `8.88e-16`–`2.28e-02` | `5.79e-12` / N/A | `0.5618`–`0.6487` | 0 | N/A |
-| `kresling_s3_n4` | 48 | **`PT-CHMC (DEO)`** | **8/8** | **100.0%** | `1.00e-11` | `7.37e-12` | `0.0646` | **0** | 66 |
-| `kresling_s3_n4` | 48 | `RATTLE-CHMC` / `RW-MCMC` / `Adam` / `L-BFGS-B` | 1/8 | 12.5% | `9.99e-12`–`2.72e-02` | `6.14e-12` / N/A | `0.5711`–`0.6487` | 0 | N/A |
+### 1. Multi-Stable Branch Coverage (`Kresling` Towers9 Methods Including Tempered & Global Baselines)
+| Problem | DOFs | Method | Branches visited | Round Trips | Notes |
+| :--- | ---: | :--- | :---: | ---: | :--- |
+| `kresling_s1_n4` | 24 | **`PT-CHMC (DEOK=6)`** | **2/2 (100%)** | **123** | swap `59–64%``max\|c\| = 1.0e-11``0` hits |
+| `kresling_s1_n4` | 24 | `PT-RW-MCMC (DEOK=6)` | 1/2 (50%) | 0 | `12` rw/swapswap `12–19%``max\|c\| = 0.105` |
+| `kresling_s1_n4` | 24 | `L-BFGS-B (globalR=64std=0.8)` | 2/2 (100%) | N/A | `37/64` valid (`42%` fail)`max\|c\| = 0.097` |
+| `kresling_s1_n4` | 24 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | 1/2 (50%) | N/A | trapped in deployed state |
+| `kresling_s2_n4` | 36 | **`PT-CHMC (DEOK=8)`** | **4/4 (100%)** | **90** | swap `53–59%``DD:450 DC:250 CD:400 CC:340` |
+| `kresling_s2_n4` | 36 | `PT-RW-MCMC (DEOK=8)` | 1/4 (25%) | 0 | `12` rw/swapswap `21–26%``max\|c\| = 0.129` |
+| `kresling_s2_n4` | 36 | `L-BFGS-B (globalR=64std=0.8)` | 3/4 (75%) | N/A | `31/64` valid (`52%` fail)`max\|c\| = 0.112` |
+| `kresling_s2_n4` | 36 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | ≤1/4 (≤25%) | N/A | wide Adam `0/4`; rest trapped at `DD` |
+| `kresling_s3_n4` | 48 | **`PT-CHMC (DEOK=10)`** | **8/8 (100%)** | **72** | swap `57–61%`counts `54–526` of `1,440` |
+| `kresling_s3_n4` | 48 | `PT-RW-MCMC (DEOK=10)` | 1/8 (12.5%) | 0 | `12` rw/swapswap `27–33%``max\|c\| = 0.112` |
+| `kresling_s3_n4` | 48 | `L-BFGS-B (globalR=64std=0.8)` | 4/8 (50%) | N/A | `33/64` valid (`48%` fail)`min_d = 0.0018` |
+| `kresling_s3_n4` | 48 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | ≤1/8 (≤12.5%) | N/A | wide Adam `0/8`; rest trapped at `DDD` |
 
-### 2. Constraint FidelityHigh-DOF Verlet Scaling (`12 -> 507` DOFs) & Penalty Collapse
-- **Baseline Scaling (`12 -> 243` DOFs):** `RATTLE-CHMC` preserves `max|c(q)|` between `2.22e-16` and `1.78e-15` (`acc = 0.919–1.000``0` self-intersections`~10¹³×` tighter than tuned `RW-MCMC`).
-- **Exact Verlet Broad-Phase + FSAL-Cholesky Chord-Newton `RATTLE` (`243 -> 507` DOFs):** Cuts `243`-DOF runtime **`4.9×`** (`103.63s → 21.18s`incl. JIT) and scales cleanly to **`miura_6x6` (`507` DOFs`462` constraints`149,461` contact pairs pruned `6.6×`)** in **`61.54s`** on CPU (`acc = 0.953``max|c| = 5.23e-11``0` collisions) with mathematically guaranteed triangle-inequality replay exactness.
-- **Penalty-matched collapse (`miura_1x1`27 DOFs`k_pen = 1e4 -> 1e10`):** Raising `k_pen` forces tuned `RW-MCMC` exploration spread `std(z)` down strictly as $O(k_{\mathrm{pen}}^{-1/2})$ from `0.00821` → `0.0000083` (**21,454× smaller** than `RATTLE-CHMC`'s `0.17802`frozen at `q0`)while still remaining **`3.6 × 10⁶×` looser** off-manifold (`3.57e-5` vs. `1.00e-11`).
-- After FSAL + Cholesky + early-exit SHAKE optimizationsthe Phase 0/1 `Miura-ori` spike achieves `acc = 0.912``ESS = 254.7``ESS/s = 159.8` vs. ambient `RW-MCMC`'s `ESS = 33.7``ESS/s = 47.8`.
+All `PT-CHMC` runs maintain `max|c| <= 1e-11` and `0` self-intersections. Optimizer endpoints are credited only if within `0.05` RMS vertex distance of an exact branch equilibrium. Caveats: towers have degenerate (equal-energy) branchesand `S=3` counts measure complete visitation rather than converged equilibrium occupancies.
 
-### 3. Differentiable Inverse Design & Finite-Thickness Physical Feasibility
+### 2. Converged Manifold Scaling (`12 -> 243` DOFs)Exact Verlet (`507` DOFs) & Penalty Collapse
+- **Converged Scaling (`12 -> 243` DOFs8 chains × 1000 samplesburn-in 200L=8±20% step jitter):** `RATTLE-CHMC` converges across all 7 sizes (**`R-hat = 1.003–1.017`**) with `max|c(q)| <= 1e-11` (`acc = 0.87–1.00``0` self-intersections`~9.6` orders of magnitude tighter than tuned `RW-MCMC`)while no `RW-MCMC` run converges (`R-hat = 1.68–3.00`recovering only `0.28–2.21%` of exact-manifold variance).
+- **Fair exact-target metrics (`ESS_ref``ESS_ref/s`and `ESJD/s`):** Raw Geyer ESS flatters frozen chains by normalizing against their own tiny variance. Using pooled-bias-corrected `ESS_ref` (which scores exact-manifold mean & variance recovery without giving `M` stuck chains `M×` credit) and physical `ESJD/s`**`RATTLE-CHMC` beats `RW-MCMC` on all 7 sizes**: `ESS_ref = 624–2,223` vs. `1.8–2.5` (**`4.6–15.4×` higher `ESS_ref/s`**) and **`50–584×` higher `ESJD/s`** (up to `584×` at 243 DOFs). Even running `RW-MCMC` `50×` longer at nearly matched wall time on `miura_2x2` (`39.6s` vs. `52.3s`) lifts its `ESS_ref` only to `3.2` (`R-hat = 2.27``relVar = 0.161`) vs. `RATTLE-CHMC`'s `2,107`.
+- **Exact Verlet Broad-Phase + FSAL-Cholesky Chord-Newton `RATTLE` (`243 -> 507` DOFs):** Cuts `243`-DOF `120`-step runtime **`4.9×`** (`103.63s → 21.18s`incl. JIT) and scales cleanly to **`miura_6x6` (`507` DOFs`462` constraints`149,461` contact pairs pruned `6.6×`)** in **`61.54s`** on CPU (`acc = 0.953``max|c| = 5.23e-11``0` collisions) with exact triangle-inequality replay. (These short `120`-step runs measure throughput; the converged `1000`-step Verlet `miura_4x4` run achieves `R-hat = 1.017` in `596.5s`.)
+- **Converged Penalty-Matched Collapse (`miura_1x1`27 DOFs`k_pen = 1e4 -> 1e10`):** Converged `RATTLE-CHMC` (`R-hat = 1.030``std(z) = 0.15364``ESJD/s = 2.18`) vs. tuned `RW-MCMC`whose exploration spread collapses as $O(k_{\mathrm{pen}}^{-1/2})$ from `0.01093` → `0.0000097` (**`15,778×` smaller**) and `ESJD/s` collapses **`8.11 × 10⁷×`** (`2.85e-2 → 2.69e-8`)while remaining **`4.17 × 10⁶×` looser** off-manifold (`4.17e-5` vs. `1.00e-11`).
+
+### 3. Differentiable Inverse Design & Non-Tautological Same-Thick-Physics Comparison
+
+> **Physical test status:** not yet performed. The cardstock jam-vs-snap outcome is a model prediction until measured; see [`docs/physical_fold_test_checklist.md`](docs/physical_fold_test_checklist.md).
 - **IFT Adjoint Fidelity (vs. central finite differences in `float64`):**
   - `24`-DOF `Kresling` with active VF/EE IPC: **`max_err = 1.126e-08`**.
   - `60`-DOF `Waterbomb` cylindrical stent (`50` constraints`408` VF + `782` EE active pairs): **`max_err = 2.036e-10`**.
 - **Thermodynamic Free-Energy Programming (`PT-CHMC` + `optax`target `P_col = 0.80`):** shifts collapsed occupancy from `0.618` → **`0.852`** (independently validated from 100% deployed initialization) with `min_d_cold = 0.0910` and `max|c| = 1.00e-11`.
 - **Kresling Zero- vs. Finite-Thickness IPC+IFT (`d_hat = 0.16`):**
-  - Zero-thickness baseline (`kappa = 0`) crosses past `-180°` (vertical dihedral `+174.5°``min_d = 0.00127` during optimization`0.0718` final) — turning panels inside-out and jamming.
-  - Finite-thickness IPC design (`kappa = 500`) stays cleanly on the physical branch (`-168.0°``min_d_col = 0.1324``stroke = 0.499``max|c| = 2.22e-16`).
+  - *During optimization:* Zero-thickness (`kappa = 0`) crosses past `-180°` (`+174.5°``min_d = 0.00127`)whereas IPC+IFT (`kappa = 500`) stays non-intersecting (`-168.0°``min_d_col = 0.1324``stroke = 0.499``max|c| = 2.22e-16`).
+  - *Same-thick-physics test (`kappa = 500` for both `theta_zero` and `theta_IPC`):* `theta_zero` destroys bistability (`energy_gap = +64.64``43.5×` higher contact energytrue loss `+2,087.88`) vs. `theta_IPC` (`energy_gap = -0.1134`**`570×` tighter balance**true loss `-0.9850`).
 - **60-DOF Waterbomb Cylindrical Stent Zero- vs. Finite-Thickness IPC+IFT (`d_hat = 0.25`):**
-  - Zero-thickness baseline (`kappa = 0`) crushes panels straight through the stent axis (`min_d = 0.0000`vertical boundary crease inverted past `-180°` to `+151.9°`).
-  - Finite-thickness IPC+IFT (`kappa = 500`) achieves **`35.75%` outer cross-sectional area compaction** (`R_max: 1.3927 → 1.1164``R_in: 0.8112 → 0.1755`) while arresting cleanly at **`min_d = 0.2462`** (`-165.7°``max|c| = 4.92e-14`).
+  - *During optimization:* Zero-thickness (`kappa = 0`) crushes through the axis (`min_d = 0.0000``+151.9°`)whereas IPC+IFT (`kappa = 500`) achieves **`35.75%` outer cross-sectional area compaction** (`R_max: 1.3927 → 1.1164``R_in: 0.8112 → 0.1755`) halting at **`min_d = 0.2462`** (`-165.7°``max|c| = 4.92e-14`).
+  - *Same-thick-physics test (`kappa = 500` for both `theta_zero` and `theta_IPC`):* `theta_zero` arrests at the same wall radius (`1.1156` vs. `1.1164`) while wasting **`2.04×` actuation effort** (`||theta||^2 = 9.538` vs. `4.666``-51.1%` lower for `theta_IPC`) and generating **`4.62×` higher contact stress** (`E_IPC = 0.0290` vs. `0.0063`true loss `1.2449` vs. `1.1002`).
 
 ## Repository Layout
 ```text
@@ -62,12 +72,13 @@ manifold-chmc/
 │   ├── lab_log.md                  # Chronological lab notebook (exact measured runs)
 │   ├── complete_guide.md           # Exhaustive folder-wide monograph & future tasks guide
 │   ├── presentation_and_qa.md      # 12-slide deck blueprintposter layout & 15 judge Q&A answers
+│   ├── physical_fold_test_checklist.md # Blind tabletop cardstock measurement checklist
 │   ├── paper.md                    # Complete technical manuscript (Markdown)
 │   ├── paper.tex                   # Publication-ready two-column LaTeX paper
-│   ├── phase4_benchmarks.json      # Archived Phase 4 scaling & branch data
-│   ├── penalty_sweep.json          # Archived penalty-matched RW-MCMC collapse data
+│   ├── phase4_benchmarks.json      # Archived converged scalingmatched wall-time & S=1/2 branch data
+│   ├── penalty_sweep.json          # Archived converged penalty-matched RW-MCMC collapse data
 │   ├── high_dof_verlet_scaling.json# Archived 243 -> 507 DOF exact Verlet scaling data
-│   └── kresling_s3_branches.json   # Archived 3-story (48 DOFs8 branches) branch coverage data
+│   └── kresling_s3_branches.json   # Archived 3-story (48 DOFs8 branches9 methods) coverage data
 ├── notebooks/
 │   └── manifold_chmc_colab.ipynb   # Ready-to-run Colab GPU / local interactive notebook
 ├── exports/                        # Printable .svgwatertight .stlPlotly .html & JSON results
@@ -78,15 +89,15 @@ manifold-chmc/
 │   │   └── export.py               # Isometric 2D SVG cut-fold patterns + watertight STL exporter
 │   ├── physics/
 │   │   ├── bar_hinge.py            # JAX differentiable N5B8 elastic energy (NaN-guarded)
-│   │   └── contact.py              # Exact VF/EE IPC C2 log-barrier + C1 edge-edge mollifier
+│   │   └── contact.py              # Exact VF/EE IPC C2 log-barrier + C1 mollifier + broad-phase
 │   ├── samplers/
-│   │   ├── rattle_chmc.py          # Symplectic FSAL RATTLE-CHMC + DEO/SEO parallel tempering
-│   │   └── baselines.py            # Tuned ambient RW-MCMCpure-JAX Adam & SciPy L-BFGS-B
+│   │   ├── rattle_chmc.py          # Symplectic FSAL RATTLE-CHMCVerlet replay & DEO/SEO PT-CHMC
+│   │   └── baselines.py            # Tuned RW-MCMCPT-RW-MCMCpure-JAX Adam & SciPy L-BFGS-B
 │   ├── design/
-│   │   └── inverse.py              # KKT IFT adjoint (Kresling & stent) & free-energy design
+│   │   └── inverse.py              # KKT IFT adjointfree-energy design & same-thick-physics eval
 │   └── eval/
-│       ├── benchmarks.py           # ESS/R-hatcollision checksscalingbranch & penalty suites
+│       ├── benchmarks.py           # ESSpooled ESS_refESJDR-hatscalingbranch & penalty suites
 │       ├── visualize.py            # Interactive Plotly 3D mesh viewers & folding animations
 │       └── figures.py              # Publication matplotlib 300 DPI PNG & vector SVG generator
-└── tests/                          # 32 verification tests across Phases 0-5 & extensions
+└── tests/                          # 33 verification tests across Phases 0-5 & extensions
 ```
