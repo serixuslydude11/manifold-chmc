@@ -5,6 +5,7 @@ from .export import (
     SVGExportInfo,
     UnfoldedPattern,
     build_thickened_trimesh,
+    export_cardstock_print_pack_pdf,
     export_stl_mesh,
     export_svg_pattern,
     unfold_mesh_2d,
@@ -32,6 +33,7 @@ __all__ = [
     "make_cylindrical_stent",
     "unfold_mesh_2d",
     "export_svg_pattern",
+    "export_cardstock_print_pack_pdf",
     "build_thickened_trimesh",
     "export_stl_mesh",
 ]

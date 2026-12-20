@@ -552,3 +552,288 @@ def export_stl_mesh(
         volume_mm3=float(solid.volume) if solid.is_watertight else 0.0,
         bounds_mm=np.asarray(solid.bounds, dtype=np.float64),
     )
+
+
+def export_cardstock_print_pack_pdf(
+    path: str | Path,
+    phase5_json: str | Path = "exports/phase5_results.json",
+    page_width_mm: float = 279.4,
+    page_height_mm: float = 215.9,
+) -> Path:
+    """Export a true 1:1 millimeter-calibrated US-Letter landscape PDF print pack for cardstock tests.
+
+    Uses full-bleed ``matplotlib`` axes mapped strictly to physical page millimeters
+    (``xlim=[0, page_width_mm]``, ``ylim=[0, page_height_mm]``) so printing at **100% / Actual
+    Size** avoids browser SVG scaling errors. Includes:
+      - Page 1: Protocol cover sheet, cut/score legend, measurement table & blind Specimen A/B key.
+      - Page 2: Specimen A (blind label, exact 1:1 mm scale = 40 mm/unit) + 50 mm & 100 mm rulers.
+      - Page 3: Specimen B (blind label, exact 1:1 mm scale = 40 mm/unit) + 50 mm & 100 mm rulers.
+      - Page 4: Miura-ori 2x2 auxetic sheet (exact 1:1 mm scale = 40 mm/unit).
+      - Page 5: 60-DOF IPC+IFT Waterbomb Stent (single-sheet 70% scale = 28 mm/unit, no seam).
+      - Pages 6-7: 60-DOF IPC+IFT Waterbomb Stent (full 1:1 scale = 40 mm/unit, 2-page tiled
+        with alignment registration crosshairs).
+    """
+    import json
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.patches as mpatches
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    from manifold_chmc.geometry.mesh import (
+        make_cylindrical_stent,
+        make_kresling_cell,
+        make_miura_ori_tessellation,
+    )
+
+    p5 = json.loads(Path(phase5_json).read_text(encoding="utf-8"))
+    kres_base = make_kresling_cell(n_sides=4, radius=1.0, height=1.55, twist_deg=20.0)
+    miura_2x2 = make_miura_ori_tessellation(2, 2, fold_angle_deg=35.0)
+    stent_wb4 = make_cylindrical_stent(n_circ=4, n_axial=1, deployment_angle_deg=35.0, branch="waterbomb")
+
+    def _kresling_q_from_theta(theta_opt: Sequence[float]) -> np.ndarray:
+        v0 = kres_base.vertices
+        lv0 = float(np.linalg.norm(v0[4] - v0[0]))
+        ld0 = float(np.linalg.norm(v0[5] - v0[0]))
+        lv = lv0 + float(theta_opt[0])
+        ld = ld0 + float(theta_opt[1])
+        rhs = np.clip((ld * ld - lv * lv) / (2.0 * np.sqrt(2.0)), -1.0, 1.0)
+        tw = float(np.arcsin(rhs) - 0.25 * np.pi)
+        h_sq = max(lv * lv - 2.0 * (1.0 - np.cos(tw)), 0.01)
+        return make_kresling_cell(4, 1.0, float(np.sqrt(h_sq)), float(np.rad2deg(tw))).vertices
+
+    q_zero = _kresling_q_from_theta(p5["ift_zero_thickness"]["theta_opt"])
+    q_thick = _kresling_q_from_theta(p5["ift_finite_thickness"]["theta_opt"])
+
+    w_in = page_width_mm / 25.4
+    h_in = page_height_mm / 25.4
+
+    def _new_mm_page():
+        fig = plt.figure(figsize=(w_in, h_in), dpi=300)
+        ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+        ax.set_xlim(0.0, page_width_mm)
+        ax.set_ylim(0.0, page_height_mm)
+        ax.set_aspect("equal", adjustable="box")
+        ax.axis("off")
+        return fig, ax
+
+    def _draw_calibration_bar(ax, x0: float, y0: float):
+        # 100 mm ruler with 50 mm midpoint tick & 10 mm graduations
+        ax.plot([x0, x0 + 100.0], [y0, y0], color="#111111", lw=1.4)
+        for tick in range(0, 101, 10):
+            th = 4.2 if tick in (0, 50, 100) else 2.2
+            ax.plot([x0 + tick, x0 + tick], [y0, y0 + th], color="#111111", lw=1.0 if tick % 50 == 0 else 0.7)
+        ax.text(x0, y0 - 3.6, "0", fontsize=7.5, ha="center", va="top", color="#111111")
+        ax.text(x0 + 50.0, y0 - 3.6, "50 mm", fontsize=7.8, fontweight="bold", ha="center", va="top", color="#111111")
+        ax.text(x0 + 100.0, y0 - 3.6, "100 mm (verify with ruler!)", fontsize=7.5, ha="center", va="top", color="#111111")
+
+    def _draw_legend_strip(ax, x0: float, y0: float):
+        items = [
+            ("#d62728", "-", 1.6, "Cut (solid red)"),
+            ("#0072B2", "--", 1.3, "Mountain — score OUTER face (dashed blue)"),
+            ("#009E73", "-.", 1.3, "Valley — score INNER face (dash-dot green)"),
+        ]
+        cx = x0
+        for col, ls, lw, lbl in items:
+            ax.plot([cx, cx + 10.0], [y0, y0], color=col, ls=ls, lw=lw)
+            ax.text(cx + 12.0, y0, lbl, fontsize=7.4, va="center", ha="left", color="#222222")
+            cx += 12.0 + len(lbl) * 1.45 + 6.0
+
+    def _draw_pattern_page(
+        pdf: PdfPages,
+        mesh: BarHingeMesh,
+        q: np.ndarray | None,
+        scale_mm: float,
+        glue_tab_mm: float,
+        header: str,
+        subtitle: str,
+        x_window_mm: Tuple[float, float] | None = None,
+        reg_x_mm: float | None = None,
+    ):
+        pat = unfold_mesh_2d(
+            mesh, q=q, glue_tab_width=glue_tab_mm / scale_mm if glue_tab_mm > 0.0 else 0.0
+        )
+        all_pts = [pat.tri_coords_2d.reshape((-1, 2))]
+        if pat.glue_tab_polygons.shape[0] > 0:
+            all_pts.append(pat.glue_tab_polygons.reshape((-1, 2)))
+        pts_mm = np.concatenate(all_pts, axis=0) * scale_mm
+        min_xy = np.min(pts_mm, axis=0)
+        max_xy = np.max(pts_mm, axis=0)
+        span_x, span_y = float(max_xy[0] - min_xy[0]), float(max_xy[1] - min_xy[1])
+
+        fig, ax = _new_mm_page()
+        # Subtle printable safe-area border (10 mm inset)
+        ax.add_patch(
+            mpatches.Rectangle((10.0, 10.0), page_width_mm - 20.0, page_height_mm - 20.0,
+                               fill=False, edgecolor="#DDDDDD", lw=0.6, ls=":")
+        )
+        ax.text(14.0, page_height_mm - 15.0, header, fontsize=11.5, fontweight="bold", va="top", color="#111111")
+        ax.text(14.0, page_height_mm - 21.5, subtitle, fontsize=8.0, va="top", color="#444444")
+
+        # Center vertically inside the body band [36, page_height - 28]
+        body_lo, body_hi = 34.0, page_height_mm - 28.0
+        y_off = body_lo + 0.5 * ((body_hi - body_lo) - span_y)
+        if x_window_mm is None:
+            x_off = 0.5 * (page_width_mm - span_x)
+        else:
+            # Map x_window_mm[0]..x_window_mm[1] into printable x band [24, page_width - 24]
+            x_off = 24.0 - x_window_mm[0]
+
+        def _tx(arr: np.ndarray) -> np.ndarray:
+            p = arr * scale_mm - min_xy
+            return np.stack([p[..., 0] + x_off, p[..., 1] + y_off], axis=-1)
+
+        clip_box = mpatches.Rectangle(
+            (18.0, body_lo - 4.0), page_width_mm - 36.0, (body_hi - body_lo) + 8.0, transform=ax.transData
+        )
+
+        for tri in pat.tri_coords_2d:
+            poly = mpatches.Polygon(_tx(tri), closed=True, facecolor="#FBF8F1", edgecolor="none", zorder=1)
+            if x_window_mm is not None:
+                poly.set_clip_path(clip_box)
+            ax.add_patch(poly)
+        for tab in pat.glue_tab_polygons:
+            tp = _tx(tab)
+            poly = mpatches.Polygon(tp, closed=True, facecolor="#EAEAEA", edgecolor="#d62728", lw=0.9, zorder=2)
+            if x_window_mm is not None:
+                poly.set_clip_path(clip_box)
+            ax.add_patch(poly)
+        for seg in pat.valley_segments:
+            s = _tx(seg)
+            (ln,) = ax.plot(s[:, 0], s[:, 1], color="#009E73", lw=1.25, ls="-.", zorder=3)
+            if x_window_mm is not None:
+                ln.set_clip_path(clip_box)
+        for seg in pat.mountain_segments:
+            s = _tx(seg)
+            (ln,) = ax.plot(s[:, 0], s[:, 1], color="#0072B2", lw=1.35, ls="--", zorder=4)
+            if x_window_mm is not None:
+                ln.set_clip_path(clip_box)
+        for seg in pat.cut_segments:
+            s = _tx(seg)
+            (ln,) = ax.plot(s[:, 0], s[:, 1], color="#d62728", lw=1.6, ls="-", zorder=5)
+            if x_window_mm is not None:
+                ln.set_clip_path(clip_box)
+
+        if reg_x_mm is not None:
+            rx = reg_x_mm + x_off
+            ax.plot([rx, rx], [y_off - 8.0, y_off + span_y + 8.0], color="#888888", lw=0.8, ls=":", zorder=6)
+            for ry in (y_off - 5.0, y_off + span_y + 5.0):
+                ax.plot([rx - 3.5, rx + 3.5], [ry, ry], color="#111111", lw=0.9, zorder=7)
+                ax.plot([rx, rx], [ry - 3.5, ry + 3.5], color="#111111", lw=0.9, zorder=7)
+                ax.add_patch(mpatches.Circle((rx, ry), 2.0, fill=False, edgecolor="#111111", lw=0.8, zorder=7))
+            ax.text(rx, y_off - 10.5, "ALIGN & TAPE HERE (x = 165 mm)", fontsize=7.2, ha="center", color="#444444")
+
+        _draw_calibration_bar(ax, 14.0, 21.0)
+        _draw_legend_strip(ax, 14.0, 12.5)
+        ax.text(
+            page_width_mm - 14.0, 21.0,
+            f"Scale: {scale_mm:.1f} mm/unit  |  Pattern: {span_x:.1f} × {span_y:.1f} mm  |  Unfold err: {pat.max_length_error:.1e}",
+            fontsize=7.4, ha="right", va="bottom", color="#555555",
+        )
+        pdf.savefig(fig)
+        plt.close(fig)
+
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(out_path) as pdf:
+        # Page 1: Cover Sheet, Protocol & Blind Key
+        fig, ax = _new_mm_page()
+        ax.add_patch(mpatches.Rectangle((12.0, 12.0), page_width_mm - 24.0, page_height_mm - 24.0,
+                                        fill=False, edgecolor="#0072B2", lw=1.4))
+        ax.text(18.0, page_height_mm - 20.0, "manifold-chmc — True 1:1 Cardstock Print Pack (<$1 Physical Test)",
+                fontsize=14.0, fontweight="bold", color="#0072B2", va="top")
+        ax.text(18.0, page_height_mm - 29.0,
+                "PRINT SETTINGS: US Letter Landscape (11 × 8.5 in) · Scale = 100% / Actual Size (disable Fit-to-Page!) · 200–300 gsm cardstock",
+                fontsize=8.6, fontweight="bold", color="#d62728", va="top")
+
+        instructions = [
+            "1. Verify Calibration: Measure the 50 mm and 100 mm scale bars on every printed sheet with a ruler (must match within ±0.5 mm).",
+            "2. Cut: Cut strictly along solid RED outer boundaries and seam lines with scissors or craft knife.",
+            "3. Pre-Score: Using a ruler + empty ballpoint pen, score dashed BLUE (mountain) folds on the printed OUTER face,",
+            "   and dash-dot GREEN (valley) folds on the reverse INNER face (pin-prick vertices through to locate inner lines).",
+            "4. Assemble: Pre-fold every crease to ~45°, roll cylindrical specimens into tubes, glue the grey trapezoidal tab inside the seam.",
+            "5. Blind Compression Test: Compress Specimen A and Specimen B axially between two flat hardcover books.",
+            "   Record deployed height h_dep, collapsed height h_col, snap vs. jam behavior, and photo-document side-by-side.",
+        ]
+        yy = page_height_mm - 41.0
+        for line in instructions:
+            ax.text(18.0, yy, line, fontsize=8.3, color="#222222", va="top")
+            yy -= 6.5
+
+        ax.text(18.0, yy - 4.0, "TABLETOP MEASUREMENT LOG (record before checking blind key below):",
+                fontsize=9.0, fontweight="bold", color="#111111", va="top")
+        ty = yy - 12.0
+        cols = [18.0, 62.0, 102.0, 142.0, 185.0, 260.0]
+        headers = ["Specimen", "h_dep / D_dep (mm)", "h_col / D_crimp (mm)", "Snaps / Jams?", "Notes / Observations"]
+        ax.plot([18.0, 260.0], [ty + 2.0, ty + 2.0], color="#222222", lw=1.0)
+        for cx, h in zip(cols[:-1], headers):
+            ax.text(cx + 1.5, ty, h, fontsize=7.8, fontweight="bold", va="top", color="#111111")
+        ax.plot([18.0, 260.0], [ty - 5.5, ty - 5.5], color="#222222", lw=0.8)
+        rows_tbl = [
+            "Specimen A (Page 2)",
+            "Specimen B (Page 3)",
+            "Miura-ori 2×2 (Page 4)",
+            "Stent 70% / 1:1 (Pages 5–7)",
+        ]
+        ry = ty - 7.5
+        for rlbl in rows_tbl:
+            ax.text(19.5, ry, rlbl, fontsize=7.8, va="top", color="#222222")
+            ax.plot([18.0, 260.0], [ry - 7.5, ry - 7.5], color="#CCCCCC", lw=0.6)
+            ry -= 9.5
+
+        ax.add_patch(mpatches.Rectangle((18.0, 32.0), page_width_mm - 36.0, 24.0,
+                                        facecolor="#FFF7EC", edgecolor="#E69F00", lw=1.0))
+        ax.text(22.0, 52.5, "BLIND SPECIMEN KEY (fold & measure Pages 2–3 first to avoid bias):",
+                fontsize=8.5, fontweight="bold", color="#222222", va="top")
+        ax.text(22.0, 46.0,
+                "• Specimen A (Page 2) = Zero-Thickness Baseline (kappa=0, 8M / 0V creases) — model predicts JAMMING / buckling under compression.",
+                fontsize=8.0, color="#222222", va="top")
+        ax.text(22.0, 39.5,
+                "• Specimen B (Page 3) = Finite-Thickness IPC+IFT (d_hat=0.16, kappa=500, 4M / 4V creases) — model predicts CLEAN BISTABLE SNAPPING (h: ~63 → 43 mm).",
+                fontsize=8.0, color="#222222", va="top")
+        _draw_calibration_bar(ax, 18.0, 21.0)
+        pdf.savefig(fig)
+        plt.close(fig)
+
+        # Page 2: Specimen A (Zero-thickness Kresling, exact 1:1 = 40 mm/unit)
+        _draw_pattern_page(
+            pdf, kres_base, q_zero, scale_mm=40.0, glue_tab_mm=8.0,
+            header="Page 2 — Specimen A (Blind Kresling Cell, True 1:1 Scale)",
+            subtitle="Print at 100% / Actual Size on 200–300 gsm cardstock. Score dashed blue on outer face, dash-dot green on inner face.",
+        )
+        # Page 3: Specimen B (Finite-thickness IPC+IFT Kresling, exact 1:1 = 40 mm/unit)
+        _draw_pattern_page(
+            pdf, kres_base, q_thick, scale_mm=40.0, glue_tab_mm=8.0,
+            header="Page 3 — Specimen B (Blind Kresling Cell, True 1:1 Scale)",
+            subtitle="Print at 100% / Actual Size on 200–300 gsm cardstock. Score dashed blue on outer face, dash-dot green on inner face.",
+        )
+        # Page 4: Miura-ori 2x2 (exact 1:1 = 40 mm/unit)
+        _draw_pattern_page(
+            pdf, miura_2x2, None, scale_mm=40.0, glue_tab_mm=0.0,
+            header="Page 4 — Miura-ori 2×2 Auxetic Tessellation (75 DOFs, True 1:1 Scale)",
+            subtitle="Rigid-foldable 1-DOF auxetic sheet (10 mountain / 14 valley creases). Demonstrates negative Poisson's ratio folding.",
+        )
+        # Page 5: Waterbomb Stent single-sheet 70% scale (28 mm/unit) — zero seam!
+        _draw_pattern_page(
+            pdf, stent_wb4, None, scale_mm=28.0, glue_tab_mm=6.5,
+            header="Page 5 — 60-DOF Waterbomb Cylindrical Stent (IPC+IFT, Single-Sheet 70% Scale = 28 mm/unit)",
+            subtitle="Fits cleanly on one US Letter sheet with zero tiling seam. Expected outer diameter compaction: ~78 mm → ~62 mm (-35.8% area).",
+        )
+        # Pages 6 & 7: Waterbomb Stent full 1:1 scale (40 mm/unit), tiled cleanly at x = 165 mm
+        _draw_pattern_page(
+            pdf, stent_wb4, None, scale_mm=40.0, glue_tab_mm=8.0,
+            header="Page 6 — 60-DOF Waterbomb Stent (Full 1:1 Scale = 40 mm/unit, LEFT HALF 1/2)",
+            subtitle="Full-scale tiled print: trim right edge at x = 165 mm registration crosshairs and tape cleanly to Page 7.",
+            x_window_mm=(0.0, 185.0),
+            reg_x_mm=165.0,
+        )
+        _draw_pattern_page(
+            pdf, stent_wb4, None, scale_mm=40.0, glue_tab_mm=8.0,
+            header="Page 7 — 60-DOF Waterbomb Stent (Full 1:1 Scale = 40 mm/unit, RIGHT HALF 2/2)",
+            subtitle="Full-scale tiled print: align x = 165 mm registration crosshairs with Page 6 (expected outer diameter ~111 mm → ~89 mm).",
+            x_window_mm=(155.0, 360.0),
+            reg_x_mm=165.0,
+        )
+
+    return out_path

@@ -1,0 +1,154 @@
+{
+  "problem_name": "kresling_s2_n4_asymmetric",
+  "n_dofs": 36,
+  "n_constraints": 28,
+  "beta_cold": 3.0,
+  "k_hinge": 0.5,
+  "k_ring_crease": 0.25,
+  "story_hinge_biases": [
+    0.12,
+    -0.06
+  ],
+  "branch_names": [
+    "DD",
+    "DC",
+    "CD",
+    "CC"
+  ],
+  "equilibrium_energies": [
+    1.5916368175659057,
+    1.6332186722574673,
+    1.294606238794692,
+    1.7039702514987272
+  ],
+  "boltzmann_energy_only_probs": [
+    0.1986326242571193,
+    0.17533728208778818,
+    0.4842245501015613,
+    0.1418055435535312
+  ],
+  "manifold_laplace_free_energy_probs": [
+    0.05536841387216948,
+    0.14156568333970354,
+    0.43313363935506705,
+    0.36993226343305996
+  ],
+  "pt_chmc_from_highest": {
+    "label": "PT-CHMC (init highest-E CC)",
+    "init_branch": "CC",
+    "n_branches_found": 4,
+    "coverage": 1.0,
+    "branch_counts": {
+      "0": 144,
+      "1": 820,
+      "2": 1230,
+      "3": 1646
+    },
+    "branch_probs": [
+      0.0375,
+      0.21354166666666666,
+      0.3203125,
+      0.42864583333333334
+    ],
+    "rhat_height": 1.0891396479013642,
+    "round_trips": 141,
+    "swap_rates": [
+      0.546,
+      0.544,
+      0.546,
+      0.527,
+      0.518,
+      0.518,
+      0.525,
+      0.516,
+      0.51
+    ],
+    "max_constraint_residual": 9.998446515169235e-12,
+    "max_tangent_residual": 6.332712132461893e-12,
+    "min_panel_distance": 0.06032774561153458,
+    "n_self_intersections": 0,
+    "wall_time_s": 95.22453820801456
+  },
+  "pooled_pt_chmc_probs": [
+    0.06354166666666666,
+    0.17890625,
+    0.36354166666666665,
+    0.3940104166666667
+  ],
+  "bidirectional_tv_distance": 0.13854166666666667,
+  "bidirectional_max_prob_diff": 0.08645833333333336,
+  "pooled_vs_laplace_tv_distance": 0.06959197268840038,
+  "pt_rw_mcmc": {
+    "n_branches_found": 1,
+    "coverage": 0.25,
+    "branch_counts": {
+      "0": 0,
+      "1": 0,
+      "2": 0,
+      "3": 2880
+    },
+    "round_trips": 2,
+    "max_constraint_residual": 0.1171419713090609,
+    "min_panel_distance": 0.08807059844377384,
+    "n_self_intersections": 0,
+    "wall_time_s": 11.746780084009515
+  },
+  "lbfgs_global_r64": {
+    "n_branches_found": 3,
+    "coverage": 0.75,
+    "branch_counts": {
+      "0": 1,
+      "1": 2,
+      "2": 0,
+      "3": 3
+    },
+    "n_valid_near_branch": 6,
+    "n_restarts": 64,
+    "max_constraint_residual": 0.19160354592252613,
+    "min_panel_distance": 0.0041398859597141366,
+    "n_self_intersections": 0,
+    "wall_time_s": 3.6870354170096107
+  },
+  "beta_min": 0.04,
+  "n_replicas": 10,
+  "n_chains": 8,
+  "n_rounds": 640,
+  "burn_in_rounds": 160,
+  "pt_chmc_from_deployed": {
+    "label": "PT-CHMC (init deployed DD)",
+    "init_branch": "DD",
+    "n_branches_found": 4,
+    "coverage": 1.0,
+    "branch_counts": {
+      "0": 344,
+      "1": 554,
+      "2": 1562,
+      "3": 1380
+    },
+    "branch_probs": [
+      0.08958333333333333,
+      0.14427083333333332,
+      0.40677083333333336,
+      0.359375
+    ],
+    "rhat_height": 1.036249501786417,
+    "round_trips": 156,
+    "swap_rates": [
+      0.568,
+      0.544,
+      0.542,
+      0.519,
+      0.516,
+      0.507,
+      0.516,
+      0.534,
+      0.494
+    ],
+    "max_constraint_residual": 9.999334693588935e-12,
+    "max_tangent_residual": 6.8265393338151625e-12,
+    "min_panel_distance": 0.07069767574907672,
+    "n_self_intersections": 0,
+    "wall_time_s": 106.86127937500714
+  },
+  "pooled_vs_energy_only_tv_distance": 0.2557738410253473
+}

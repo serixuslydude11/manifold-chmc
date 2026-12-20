@@ -24,6 +24,7 @@ from .rattle_chmc import (
     run_chmc_chains,
     run_parallel_tempering_chmc,
     run_random_walk_mcmc,
+    run_sparse_verlet_chmc_chains,
     run_verlet_chmc_chains,
 )
 
@@ -43,6 +44,7 @@ __all__ = [
     "count_round_trips",
     "run_chmc_chains",
     "run_verlet_chmc_chains",
+    "run_sparse_verlet_chmc_chains",
     "run_parallel_tempering_chmc",
     "run_random_walk_mcmc",
     "run_random_walk_baseline",

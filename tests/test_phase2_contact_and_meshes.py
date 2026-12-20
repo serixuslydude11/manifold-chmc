@@ -711,3 +711,120 @@ def test_spatial_hash_broadphase_exactness_and_verlet_chmc():
     assert float(v_res.max_constraint_residual) < 1e-6
     assert float(v_res.max_tangent_residual) < 1e-6
     assert v_res.n_replays >= 1 and v_res.skin > 0.05
+
+
+def test_quadratic_contact_energy_check_grads():
+    from manifold_chmc.physics import quadratic_contact_energy, quadratic_contact_penalty
+
+    # C^1 quadratic soft-contact penalty vanishing at d >= d_hat
+    d_hat, kappa = 0.25, 500.0
+    assert float(quadratic_contact_penalty(jnp.array(0.25), d_hat, kappa)) == 0.0
+    assert float(quadratic_contact_penalty(jnp.array(0.40), d_hat, kappa)) == 0.0
+    assert float(quadratic_contact_penalty(jnp.array(0.15), d_hat, kappa)) == pytest.approx(0.5 * kappa * 0.10**2)
+    assert float(jax.grad(lambda d: quadratic_contact_penalty(d, d_hat, kappa))(jnp.array(0.25))) == 0.0
+
+    # End-to-end reverse-mode float64 gradient verification on active-contact miura_1x1
+    mesh = make_miura_ori_cell(fold_angle_deg=48.0, k_bar=0.0, k_crease=2.0, k_facet=40.0)
+    pairs = build_contact_pairs(mesh, mollifier_factor=1e-3)
+    rng = np.random.default_rng(7)
+    q_pert = jnp.asarray(mesh.vertices + 0.015 * rng.standard_normal(mesh.vertices.shape), dtype=jnp.float64)
+    d0 = float(min_panel_distance(q_pert, pairs))
+    th = d0 + 0.12
+    u_q = float(quadratic_contact_energy(q_pert, pairs, thickness=th, kappa=kappa))
+    assert u_q > 0.0
+    check_grads(
+        jax.jit(lambda q: quadratic_contact_energy(q, pairs, thickness=th, kappa=kappa)),
+        (q_pert,),
+        order=1,
+        modes=["rev"],
+        rtol=1e-5,
+        atol=1e-6,
+        eps=1e-6,
+    )
+
+
+def test_sparse_and_banded_verlet_chmc_parity():
+    from manifold_chmc.samplers import run_sparse_verlet_chmc_chains
+    from manifold_chmc.samplers.rattle_chmc import (
+        _banded_cho_factor,
+        _banded_cho_solve,
+        _build_bar_gauge_sparsity,
+    )
+
+    # 1. Exact algebraic parity of analytical sparse Gram & RCM-banded Cholesky on 75-DOF miura_2x2
+    mesh = make_miura_ori_tessellation(2, 2, fold_angle_deg=35.0, k_bar=0.0, k_crease=2.0, k_facet=40.0)
+    n_verts = mesh.vertices.shape[0]
+    q0 = jnp.asarray(mesh.vertices.reshape(-1), dtype=jnp.float64)
+    bars_np = np.asarray(mesh.bars, dtype=np.int32)
+    bars_j = jnp.asarray(bars_np, dtype=jnp.int32)
+    rl_j = jnp.asarray(mesh.bar_rest_lengths, dtype=jnp.float64)
+    hinges_j = jnp.asarray(mesh.hinges, dtype=jnp.int32)
+    ra_j = jnp.asarray(mesh.hinge_rest_angles, dtype=jnp.float64)
+    kh_j = jnp.asarray(mesh.hinge_stiffness, dtype=jnp.float64)
+
+    # Center vertex gauge for 5x5 grid (r=2, c=2 -> idx=12)
+    gauge_dofs = np.array([12 * 3 + 0, 12 * 3 + 1, 12 * 3 + 2, 13 * 3 + 1, 13 * 3 + 2, 17 * 3 + 2], dtype=np.int32)
+    gauge_ref = q0[jnp.asarray(gauge_dofs)]
+
+    def c_dense(qf):
+        q3 = qf.reshape((n_verts, 3))
+        d = q3[bars_j[:, 1]] - q3[bars_j[:, 0]]
+        return jnp.concatenate([0.5 * (jnp.sum(d * d, axis=-1) - rl_j * rl_j), qf[jnp.asarray(gauge_dofs)] - gauge_ref])
+
+    J_dense = jax.jacrev(c_dense)(q0)
+    reg = 1e-12
+    G_dense = J_dense @ J_dense.T + reg * jnp.eye(J_dense.shape[0], dtype=jnp.float64)
+
+    sp = _build_bar_gauge_sparsity(bars_np, gauge_dofs, use_rcm=True)
+    m_total, bw = sp["m_total"], sp["bandwidth"]
+    assert bw < m_total // 2
+    q3 = q0.reshape((n_verts, 3))
+    d = q3[bars_j[:, 1]] - q3[bars_j[:, 0]]
+    diag_all = jnp.concatenate([2.0 * jnp.sum(d * d, axis=-1) + reg, jnp.full((len(gauge_dofs),), 1.0 + reg)])
+    bb_i, bb_j, bb_s = jnp.asarray(sp["bb_i"]), jnp.asarray(sp["bb_j"]), jnp.asarray(sp["bb_s"], dtype=jnp.float64)
+    bg_b, bg_g, bg_ax, bg_s = (
+        jnp.asarray(sp["bg_bar"]),
+        jnp.asarray(sp["bg_g"]),
+        jnp.asarray(sp["bg_ax"]),
+        jnp.asarray(sp["bg_s"], dtype=jnp.float64),
+    )
+    bb_v = bb_s * jnp.sum(d[bb_i] * d[bb_j], axis=-1)
+    bg_v = bg_s * d[bg_b, bg_ax]
+    G_sparse = jnp.zeros((m_total, m_total), dtype=jnp.float64)
+    G_sparse = G_sparse.at[jnp.arange(m_total), jnp.arange(m_total)].add(diag_all)
+    G_sparse = G_sparse.at[bb_i, bb_j].add(bb_v).at[bb_j, bb_i].add(bb_v)
+    G_sparse = G_sparse.at[bg_b, bg_g].add(bg_v).at[bg_g, bg_b].add(bg_v)
+    assert float(jnp.max(jnp.abs(G_dense - G_sparse))) < 1e-13
+
+    perm = jnp.asarray(sp["perm"])
+    inv_perm = jnp.asarray(sp["inv_perm"])
+    ab = jnp.zeros((m_total + bw, bw + 1), dtype=jnp.float64).at[inv_perm, 0].add(diag_all)
+    ab = ab.at[jnp.minimum(inv_perm[bb_i], inv_perm[bb_j]), jnp.abs(inv_perm[bb_i] - inv_perm[bb_j])].add(bb_v)
+    ab = ab.at[jnp.minimum(inv_perm[bg_b], inv_perm[bg_g]), jnp.abs(inv_perm[bg_b] - inv_perm[bg_g])].add(bg_v)
+    lb = _banded_cho_factor(ab, m_total, bw)
+    rhs = jax.random.normal(jax.random.PRNGKey(5), shape=(m_total,), dtype=jnp.float64)
+    x_dense = jnp.linalg.solve(G_dense, rhs)
+    x_banded = _banded_cho_solve(lb, rhs[perm], m_total, bw)[inv_perm]
+    assert float(jnp.max(jnp.abs(x_dense - x_banded))) < 1e-11
+
+    # 2. Exact sampling parity between sparse_cholesky and banded_cholesky with strict RATTLE invariants
+    def el_fn(qf):
+        return hinge_energy(qf.reshape((n_verts, 3)), hinges_j, ra_j, kh_j)
+
+    res_sp = run_sparse_verlet_chmc_chains(
+        q0, mesh, gauge_dofs, el_fn, jax.random.PRNGKey(0),
+        thickness=0.10, kappa=200.0, skin=0.40, chunk_size=10,
+        n_samples=20, n_chains=2, step_size=0.03, n_leapfrog=4,
+        gram_solver="sparse_cholesky",
+    )
+    res_bd = run_sparse_verlet_chmc_chains(
+        q0, mesh, gauge_dofs, el_fn, jax.random.PRNGKey(0),
+        thickness=0.10, kappa=200.0, skin=0.40, chunk_size=10,
+        n_samples=20, n_chains=2, step_size=0.03, n_leapfrog=4,
+        gram_solver="banded_cholesky",
+    )
+    assert res_bd.samples.shape == (2, 20, 75)
+    assert float(res_bd.max_constraint_residual) < 1e-6
+    assert float(res_bd.max_tangent_residual) < 1e-6
+    assert float(res_sp.accept_rate) == pytest.approx(float(res_bd.accept_rate), abs=1e-12)
+    assert float(jnp.max(jnp.abs(res_sp.samples - res_bd.samples))) < 1e-10

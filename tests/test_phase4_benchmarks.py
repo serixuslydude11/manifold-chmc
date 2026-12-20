@@ -299,3 +299,29 @@ def test_penalty_sweep_collapse_benchmark(tmp_path):
     save_results_json(out_file, penalty_sweep=rows)
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert len(loaded["penalty_sweep"]) == 4
+
+
+def test_asymmetric_kresling_tower_distinct_branch_energies():
+    prob, _, branch_states, _, _ = build_kresling_tower_problem(
+        n_stories=2,
+        n_sides=4,
+        k_hinge=0.5,
+        k_ring_crease=0.25,
+        story_hinge_biases=(0.12, -0.06),
+        thickness=0.08,
+        kappa=2500.0,
+    )
+    assert prob.n_dofs == 36 and prob.n_constraints == 28
+    assert branch_states.shape == (4, 36)
+
+    energies = []
+    for i in range(4):
+        q_i = jnp.asarray(branch_states[i], dtype=jnp.float64)
+        assert float(jnp.max(jnp.abs(prob.constraint_fn(q_i)))) < 1e-11
+        energies.append(float(prob.potential_fn(q_i)))
+
+    # Strictly 4 distinct non-degenerate branch energies (CD is minimum, CC is maximum)
+    sorted_e = sorted(energies)
+    assert min(sorted_e[i + 1] - sorted_e[i] for i in range(3)) > 0.03
+    assert int(np.argmin(energies)) == 2  # CD
+    assert int(np.argmax(energies)) == 3  # CC

@@ -1030,3 +1030,524 @@ def run_random_walk_mcmc(
     q0_batch = jnp.broadcast_to(q_init[None, :], (n_chains,) + q_init.shape)
     qs, accs = jax.jit(jax.vmap(single_chain))(chain_keys, q0_batch)
     return qs, jnp.mean(accs)
+
+
+# ---------------------------------------------------------------------------
+# Sparse-Assembled & RCM-Banded Exact Verlet RATTLE-CHMC (500 -> 1,000+ DOFs)
+# ---------------------------------------------------------------------------
+
+
+def _build_bar_gauge_sparsity(
+    bars_np: np.ndarray,
+    gauge_dofs_np: np.ndarray,
+    use_rcm: bool = True,
+) -> dict:
+    """Precompute exact O(M) sparse assembly & RCM permutation for bar+gauge Gram ``J J^T``.
+
+    For bar constraints ``c_e = 0.5*(||q_{v_e} - q_{u_e}||^2 - L_e^2)`` and scalar coordinate
+    gauge constraints ``c_{E+k} = q_{g_k} - q_{ref, g_k}``, every row of ``J(q)`` has at most
+    6 nonzeros, so ``G(q) = J(q) J(q)^T`` has O(M) nonzeros and small bandwidth under Reverse
+    Cuthill-McKee ordering. Zero ``jax.jacrev`` calls and zero O(M^2 D) matrix products.
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import reverse_cuthill_mckee
+
+    n_bars = int(bars_np.shape[0])
+    n_gauge = int(gauge_dofs_np.shape[0])
+    m_total = n_bars + n_gauge
+
+    # Vertex -> list of (bar_idx, sign) where sign = +1 for v_e (head), -1 for u_e (tail)
+    vert_inc: dict[int, list[Tuple[int, float]]] = {}
+    for e, (u, v) in enumerate(bars_np):
+        u_i, v_i = int(u), int(v)
+        vert_inc.setdefault(u_i, []).append((e, -1.0))
+        vert_inc.setdefault(v_i, []).append((e, +1.0))
+
+    # Exact bar-bar off-diagonal pairs (e1 < e2 sharing a vertex)
+    bb_i, bb_j, bb_s = [], [], []
+    for inc in vert_inc.values():
+        k_len = len(inc)
+        for a in range(k_len):
+            ea, sa = inc[a]
+            for b in range(a + 1, k_len):
+                eb, sb = inc[b]
+                if ea < eb:
+                    bb_i.append(ea)
+                    bb_j.append(eb)
+                    bb_s.append(sa * sb)
+                elif eb < ea:
+                    bb_i.append(eb)
+                    bb_j.append(ea)
+                    bb_s.append(sa * sb)
+
+    # Exact bar-gauge off-diagonal couplings
+    bg_bar, bg_g, bg_ax, bg_s = [], [], [], []
+    for g_idx, dof in enumerate(gauge_dofs_np):
+        v_id, ax = int(dof) // 3, int(dof) % 3
+        for e, s in vert_inc.get(v_id, []):
+            bg_bar.append(e)
+            bg_g.append(n_bars + g_idx)
+            bg_ax.append(ax)
+            bg_s.append(s)
+
+    # Build sparsity graph for Reverse Cuthill-McKee bandwidth minimization
+    rows_g = list(range(m_total)) + bb_i + bb_j + bg_bar + bg_g
+    cols_g = list(range(m_total)) + bb_j + bb_i + bg_g + bg_bar
+    adj = csr_matrix((np.ones(len(rows_g), dtype=np.float64), (rows_g, cols_g)), shape=(m_total, m_total))
+    perm = np.asarray(reverse_cuthill_mckee(adj, symmetric_mode=True), dtype=np.int32) if use_rcm else np.arange(m_total, dtype=np.int32)
+    inv_perm = np.empty_like(perm)
+    inv_perm[perm] = np.arange(m_total, dtype=np.int32)
+
+    # Permuted lower-triangle indices (lo >= hi -> row_p >= col_p) for exact banded storage
+    all_r = np.array(bb_i + bg_bar, dtype=np.int32)
+    all_c = np.array(bb_j + bg_g, dtype=np.int32)
+    rp = inv_perm[all_r]
+    cp = inv_perm[all_c]
+    bw = int(np.max(np.abs(rp - cp))) if rp.size > 0 else 0
+
+    return {
+        "n_bars": n_bars,
+        "n_gauge": n_gauge,
+        "m_total": m_total,
+        "bb_i": np.array(bb_i, dtype=np.int32),
+        "bb_j": np.array(bb_j, dtype=np.int32),
+        "bb_s": np.array(bb_s, dtype=np.float64),
+        "bg_bar": np.array(bg_bar, dtype=np.int32),
+        "bg_g": np.array(bg_g, dtype=np.int32),
+        "bg_ax": np.array(bg_ax, dtype=np.int32),
+        "bg_s": np.array(bg_s, dtype=np.float64),
+        "perm": perm,
+        "inv_perm": inv_perm,
+        "bandwidth": bw,
+    }
+
+
+def _banded_cho_factor(ab_pad: jnp.ndarray, m: int, bw: int) -> jnp.ndarray:
+    """Exact O(M * bw^2) pure-JAX lower-banded Cholesky factorization.
+
+    ``ab_pad`` has shape ``(m + bw, bw + 1)`` where ``ab_pad[j, r] = A[j + r, j]`` for
+    ``0 <= r <= bw`` (column ``j``, diagonal at ``r = 0``), padded with ``bw`` zero rows.
+    """
+    if bw == 0:
+        return ab_pad.at[:m, 0].set(jnp.sqrt(jnp.maximum(ab_pad[:m, 0], 1e-30)))
+
+    c_grid = jnp.arange(bw)[:, None]
+    r_grid = jnp.arange(bw + 1)[None, :]
+    valid = (c_grid + r_grid) < bw
+    idx_safe = jnp.where(valid, c_grid + r_grid, 0)
+
+    def body(k, ab):
+        col = jax.lax.dynamic_slice(ab, (k, 0), (1, bw + 1))[0]
+        l_kk = jnp.sqrt(jnp.maximum(col[0], 1e-30))
+        v = col[1:] / l_kk
+        ab = jax.lax.dynamic_update_slice(ab, jnp.concatenate([l_kk[None], v])[None, :], (k, 0))
+        upd = jnp.where(valid, v[:, None] * v[idx_safe], 0.0)
+        blk = jax.lax.dynamic_slice(ab, (k + 1, 0), (bw, bw + 1))
+        ab = jax.lax.dynamic_update_slice(ab, blk - upd, (k + 1, 0))
+        return ab
+
+    return jax.lax.fori_loop(0, m, body, ab_pad)
+
+
+def _banded_cho_solve(lb_pad: jnp.ndarray, rhs: jnp.ndarray, m: int, bw: int) -> jnp.ndarray:
+    """Exact O(M * bw) pure-JAX banded Cholesky solve ``(L L^T) x = rhs``."""
+    if bw == 0:
+        d = lb_pad[:m, 0]
+        return rhs / (d * d)
+
+    y_pad = jnp.concatenate([rhs, jnp.zeros((bw,), dtype=rhs.dtype)])
+
+    def fwd_body(k, y):
+        col = jax.lax.dynamic_slice(lb_pad, (k, 0), (1, bw + 1))[0]
+        yk = jax.lax.dynamic_slice(y, (k,), (1,))[0] / col[0]
+        y = jax.lax.dynamic_update_slice(y, yk[None], (k,))
+        tail = jax.lax.dynamic_slice(y, (k + 1,), (bw,))
+        y = jax.lax.dynamic_update_slice(y, tail - yk * col[1:], (k + 1,))
+        return y
+
+    y_pad = jax.lax.fori_loop(0, m, fwd_body, y_pad)
+    x_pad = jnp.zeros_like(y_pad)
+
+    def bwd_body(i, x):
+        k = (m - 1) - i
+        col = jax.lax.dynamic_slice(lb_pad, (k, 0), (1, bw + 1))[0]
+        yk = jax.lax.dynamic_slice(y_pad, (k,), (1,))[0]
+        x_tail = jax.lax.dynamic_slice(x, (k + 1,), (bw,))
+        xk = (yk - jnp.dot(col[1:], x_tail)) / col[0]
+        return jax.lax.dynamic_update_slice(x, xk[None], (k,))
+
+    x_pad = jax.lax.fori_loop(0, m, bwd_body, x_pad)
+    return x_pad[:m]
+
+
+def run_sparse_verlet_chmc_chains(
+    q_init: jnp.ndarray,
+    mesh,
+    gauge_dofs: np.ndarray | Sequence[int],
+    elastic_potential_fn: Callable[[jnp.ndarray], jnp.ndarray],
+    key: jax.Array,
+    thickness: float = 0.08,
+    kappa: float = 250.0,
+    skin: float = 0.50,
+    chunk_size: int = 30,
+    n_samples: int = 120,
+    n_chains: int = 8,
+    step_size: float = 0.02,
+    n_leapfrog: int = 4,
+    beta: float = 1.0,
+    newton_iters: int = 10,
+    tol: float = 1e-9,
+    rev_tol: float = 1e-5,
+    reg: float = 1e-12,
+    mollifier_factor: float = 1e-3,
+    step_jitter: float = 0.0,
+    gram_solver: Literal["banded_cholesky", "sparse_cholesky"] = "banded_cholesky",
+) -> VerletCHMCStats:
+    """Exact sparse-assembled / RCM-banded Verlet RATTLE-CHMC scaling to 1,000+ DOFs on CPU.
+
+    Eliminates both ``jax.jacrev`` (O(M) AD sweeps) and dense ``J @ J.T`` (O(M^2 D)) via
+    exact O(M) analytical bar-gauge operators and O(M) sparse Gram assembly. With
+    ``gram_solver='banded_cholesky'``, solves ``(J J^T) lam = r`` via exact RCM-reordered
+    pure-JAX O(M * bw^2) banded Cholesky (breaking the O(M^3) dense wall past M = 800) while
+    preserving exact triangle-inequality Verlet replay and Lelièvre-Rousset-Stoltz reversibility.
+    """
+    from manifold_chmc.physics.contact import (
+        ContactPairs,
+        build_broadphase_contact_pairs,
+        ipc_contact_energy,
+    )
+
+    if not (0.0 <= step_jitter < 1.0):
+        raise ValueError(f"step_jitter ({step_jitter}) must be in [0, 1).")
+    if skin <= 0.0 or chunk_size < 1 or n_samples < 1:
+        raise ValueError("skin > 0 and chunk_size, n_samples >= 1 required.")
+    if gram_solver not in ("banded_cholesky", "sparse_cholesky"):
+        raise ValueError(f"Unknown gram_solver {gram_solver!r}.")
+
+    n_verts = int(mesh.vertices.shape[0])
+    dtype = q_init.dtype
+    beta_val = jnp.asarray(beta, dtype=dtype)
+    dt_val = jnp.asarray(step_size, dtype=dtype)
+    q0_ref = q_init[0] if q_init.ndim == 2 else q_init
+
+    if q_init.ndim == 1:
+        q_cur_batch = jnp.broadcast_to(q_init[None, :], (n_chains, q_init.shape[0]))
+    elif q_init.ndim == 2 and q_init.shape[0] == n_chains:
+        q_cur_batch = q_init
+    else:
+        raise ValueError(f"q_init must have shape (D,) or ({n_chains}, D), got {q_init.shape}.")
+
+    bars_np = np.asarray(mesh.bars, dtype=np.int32)
+    rl_sq_j = jnp.asarray(np.asarray(mesh.bar_rest_lengths, dtype=np.float64) ** 2, dtype=dtype)
+    u_idx_j = jnp.asarray(bars_np[:, 0], dtype=jnp.int32)
+    v_idx_j = jnp.asarray(bars_np[:, 1], dtype=jnp.int32)
+    gauge_dofs_np = np.asarray(gauge_dofs, dtype=np.int32)
+    gauge_dofs_j = jnp.asarray(gauge_dofs_np, dtype=jnp.int32)
+    gauge_ref_j = q0_ref[gauge_dofs_j]
+
+    sp = _build_bar_gauge_sparsity(bars_np, gauge_dofs_np, use_rcm=(gram_solver == "banded_cholesky"))
+    n_bars = sp["n_bars"]
+    n_gauge = sp["n_gauge"]
+    m_total = sp["m_total"]
+    bw = sp["bandwidth"]
+    perm_j = jnp.asarray(sp["perm"], dtype=jnp.int32)
+    inv_perm_j = jnp.asarray(sp["inv_perm"], dtype=jnp.int32)
+    bb_i_j = jnp.asarray(sp["bb_i"], dtype=jnp.int32)
+    bb_j_j = jnp.asarray(sp["bb_j"], dtype=jnp.int32)
+    bb_s_j = jnp.asarray(sp["bb_s"], dtype=dtype)
+    bg_bar_j = jnp.asarray(sp["bg_bar"], dtype=jnp.int32)
+    bg_g_j = jnp.asarray(sp["bg_g"], dtype=jnp.int32)
+    bg_ax_j = jnp.asarray(sp["bg_ax"], dtype=jnp.int32)
+    bg_s_j = jnp.asarray(sp["bg_s"], dtype=dtype)
+
+    # Precompute banded (col, offset) coordinates for lower-triangle O(M) scatter
+    diag_p = inv_perm_j
+    bb_pi = inv_perm_j[bb_i_j]
+    bb_pj = inv_perm_j[bb_j_j]
+    bb_col = jnp.minimum(bb_pi, bb_pj)
+    bb_off = jnp.abs(bb_pi - bb_pj)
+
+    bg_pi = inv_perm_j[bg_bar_j]
+    bg_pj = inv_perm_j[bg_g_j]
+    bg_col = jnp.minimum(bg_pi, bg_pj)
+    bg_off = jnp.abs(bg_pi - bg_pj)
+
+    def _constraint_vec(q_flat: jnp.ndarray) -> jnp.ndarray:
+        q3 = q_flat.reshape((n_verts, 3))
+        d = q3[v_idx_j] - q3[u_idx_j]
+        c_bar = 0.5 * (jnp.sum(d * d, axis=-1) - rl_sq_j)
+        c_g = q_flat[gauge_dofs_j] - gauge_ref_j
+        return jnp.concatenate([c_bar, c_g], axis=0)
+
+    def _bar_diffs(q_flat: jnp.ndarray) -> jnp.ndarray:
+        q3 = q_flat.reshape((n_verts, 3))
+        return q3[v_idx_j] - q3[u_idx_j]
+
+    def _j_mv(d: jnp.ndarray, v_flat: jnp.ndarray) -> jnp.ndarray:
+        v3 = v_flat.reshape((n_verts, 3))
+        bar_jv = jnp.sum(d * (v3[v_idx_j] - v3[u_idx_j]), axis=-1)
+        return jnp.concatenate([bar_jv, v_flat[gauge_dofs_j]], axis=0)
+
+    def _jt_mv(d: jnp.ndarray, lam: jnp.ndarray) -> jnp.ndarray:
+        bf = lam[:n_bars, None] * d
+        out3 = jnp.zeros((n_verts, 3), dtype=dtype)
+        out3 = out3.at[v_idx_j].add(bf).at[u_idx_j].add(-bf)
+        return out3.reshape(-1).at[gauge_dofs_j].add(lam[n_bars:])
+
+    def _factor_gram(d: jnp.ndarray):
+        diag_bar = 2.0 * jnp.sum(d * d, axis=-1) + reg
+        diag_g = jnp.full((n_gauge,), 1.0 + reg, dtype=dtype)
+        diag_all = jnp.concatenate([diag_bar, diag_g], axis=0)
+        bb_vals = bb_s_j * jnp.sum(d[bb_i_j] * d[bb_j_j], axis=-1)
+        bg_vals = bg_s_j * d[bg_bar_j, bg_ax_j]
+        if gram_solver == "banded_cholesky":
+            ab = jnp.zeros((m_total + bw, bw + 1), dtype=dtype)
+            ab = ab.at[diag_p, 0].add(diag_all)
+            if bb_i_j.shape[0] > 0:
+                ab = ab.at[bb_col, bb_off].add(bb_vals)
+            if bg_bar_j.shape[0] > 0:
+                ab = ab.at[bg_col, bg_off].add(bg_vals)
+            return _banded_cho_factor(ab, m_total, bw)
+        G = jnp.zeros((m_total, m_total), dtype=dtype)
+        idx_d = jnp.arange(m_total)
+        G = G.at[idx_d, idx_d].add(diag_all)
+        if bb_i_j.shape[0] > 0:
+            G = G.at[bb_i_j, bb_j_j].add(bb_vals).at[bb_j_j, bb_i_j].add(bb_vals)
+        if bg_bar_j.shape[0] > 0:
+            G = G.at[bg_bar_j, bg_g_j].add(bg_vals).at[bg_g_j, bg_bar_j].add(bg_vals)
+        return jax.scipy.linalg.cho_factor(G, lower=True)[0]
+
+    def _solve_gram(fac, rhs: jnp.ndarray) -> jnp.ndarray:
+        if gram_solver == "banded_cholesky":
+            x_p = _banded_cho_solve(fac, rhs[perm_j], m_total, bw)
+            return x_p[inv_perm_j]
+        return jax.scipy.linalg.cho_solve((fac, True), rhs)
+
+    def _project_sparse(v: jnp.ndarray, d: jnp.ndarray, fac) -> jnp.ndarray:
+        lam = _solve_gram(fac, _j_mv(d, v))
+        return v - _jt_mv(d, lam)
+
+    sentinel = jnp.array(
+        [
+            [1e6, 0.0, 0.0],
+            [1e6 + 1.0, 0.0, 0.0],
+            [2e6, 0.0, 0.0],
+            [2e6 + 1.0, 0.0, 0.0],
+            [2e6, 1.0, 0.0],
+        ],
+        dtype=dtype,
+    )
+    dummy_vf = np.array([n_verts, n_verts + 2, n_verts + 3, n_verts + 4], dtype=np.int32)
+    dummy_ee = np.array([n_verts, n_verts + 1, n_verts + 2, n_verts + 3], dtype=np.int32)
+
+    def _pad_pairs(bp: ContactPairs, cap_vf: int, cap_ee: int):
+        vf_np = np.asarray(bp.vf_pairs, dtype=np.int32)
+        ee_np = np.asarray(bp.ee_pairs, dtype=np.int32)
+        eps_np = np.asarray(bp.ee_mollifier_eps, dtype=np.float64)
+        n_vf, n_ee = len(vf_np), len(ee_np)
+        vf_pad = np.broadcast_to(dummy_vf, (cap_vf, 4)).copy()
+        if n_vf > 0:
+            vf_pad[:n_vf] = vf_np
+        ee_pad = np.broadcast_to(dummy_ee, (cap_ee, 4)).copy()
+        eps_pad = np.ones((cap_ee,), dtype=np.float64) * 1e-3
+        if n_ee > 0:
+            ee_pad[:n_ee] = ee_np
+            eps_pad[:n_ee] = eps_np
+        return (
+            jnp.asarray(vf_pad, dtype=jnp.int32),
+            jnp.asarray(ee_pad, dtype=jnp.int32),
+            jnp.asarray(eps_pad, dtype=dtype),
+        )
+
+    compiled_cache: dict[Tuple[int, int, int], Callable] = {}
+    stop_tol = max(1e-2 * tol, 1e-14)
+
+    def _get_chunk_runner(n_steps_chunk: int, cap_vf: int, cap_ee: int):
+        cache_key = (n_steps_chunk, cap_vf, cap_ee)
+        if cache_key in compiled_cache:
+            return compiled_cache[cache_key]
+
+        def _run_chunk(chain_keys, q0_b, vf_p, ee_p, eps_p, v_min, v_max):
+            pairs_j = ContactPairs(vf_pairs=vf_p, ee_pairs=ee_p, ee_mollifier_eps=eps_p)
+
+            def pot_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
+                q3_ext = jnp.concatenate([q_flat.reshape((n_verts, 3)), sentinel], axis=0)
+                return elastic_potential_fn(q_flat) + ipc_contact_energy(
+                    q3_ext, pairs_j, thickness=thickness, kappa=kappa
+                )
+
+            vg_fn = jax.value_and_grad(pot_fn)
+
+            def _box_excursion(q_flat: jnp.ndarray) -> jnp.ndarray:
+                q3 = q_flat.reshape((n_verts, 3))
+                gap = jnp.maximum(0.0, jnp.maximum(v_min - q3, q3 - v_max))
+                return jnp.max(jnp.sqrt(jnp.sum(gap * gap, axis=-1)))
+
+            def _rattle_step_sparse(q0, p0, f0, d0, fac0, dt_eff):
+                p_half_free = p0 + 0.5 * dt_eff * f0
+                q_trial = q0 + dt_eff * p_half_free
+
+                # Fast FSAL chord-Newton SHAKE reusing fac0
+                def chord_cond(st):
+                    it, _, res = st
+                    return (it < newton_iters) & (res > stop_tol) & jnp.isfinite(res)
+
+                def chord_body(st):
+                    it, q_c, _ = st
+                    c_val = _constraint_vec(q_c)
+                    dlam = _solve_gram(fac0, c_val)
+                    q_n = q_c - _jt_mv(d0, dlam)
+                    return (it + 1, q_n, jnp.max(jnp.abs(_constraint_vec(q_n))))
+
+                _, q1, c_res = jax.lax.while_loop(
+                    chord_cond, chord_body, (0, q_trial, jnp.max(jnp.abs(_constraint_vec(q_trial))))
+                )
+
+                # Rare exact tangent-update Newton fallback (using sparse Gram at q_c)
+                def fb_cond(st):
+                    it, _, res = st
+                    return (it < 4) & (res > tol) & jnp.isfinite(res)
+
+                def fb_body(st):
+                    it, q_c, _ = st
+                    d_c = _bar_diffs(q_c)
+                    fac_c = _factor_gram(d_c)
+                    dlam = _solve_gram(fac_c, _constraint_vec(q_c))
+                    q_n = q_c - _jt_mv(d0, dlam)
+                    return (it + 1, q_n, jnp.max(jnp.abs(_constraint_vec(q_n))))
+
+                _, q1, c_res = jax.lax.while_loop(fb_cond, fb_body, (0, q1, c_res))
+                u1, g1 = vg_fn(q1)
+                d1 = _bar_diffs(q1)
+                fac1 = _factor_gram(d1)
+                p_half = (q1 - q0) / dt_eff
+                p1 = _project_sparse(p_half - 0.5 * dt_eff * beta_val * g1, d1, fac1)
+                ok = jnp.isfinite(c_res) & (c_res < tol) & jnp.isfinite(u1) & jnp.all(jnp.isfinite(p1))
+                return q1, p1, u1, g1, d1, fac1, c_res, ok
+
+            def _traj(q0, p0, u0, g0, d0, fac0, c0, dt_eff):
+                def body(_, carry):
+                    q, p, _u, g, d, fac, _cr, ok, md = carry
+                    qn, pn, un, gn, dn, facn, crn, s_ok = _rattle_step_sparse(
+                        q, p, -beta_val * g, d, fac, dt_eff
+                    )
+                    return (qn, pn, un, gn, dn, facn, crn, ok & s_ok, jnp.maximum(md, _box_excursion(qn)))
+
+                return jax.lax.fori_loop(
+                    0, n_leapfrog, body,
+                    (q0, p0, u0, g0, d0, fac0, c0, jnp.array(True), _box_excursion(q0)),
+                )
+
+            def single_chain(c_key, q0):
+                u0, g0 = vg_fn(q0)
+                d0 = _bar_diffs(q0)
+                fac0 = _factor_gram(d0)
+                c0 = jnp.max(jnp.abs(_constraint_vec(q0)))
+
+                def mh_step(carry, step_key):
+                    qc, uc, gc, dc, facc, cc = carry
+                    k_mom, k_acc = jax.random.split(step_key)
+                    if step_jitter > 0.0:
+                        k_jit = jax.random.fold_in(step_key, 1)
+                        dt_eff = dt_val * jax.random.uniform(
+                            k_jit, shape=(), dtype=dtype, minval=1.0 - step_jitter, maxval=1.0 + step_jitter
+                        )
+                    else:
+                        dt_eff = dt_val
+                    p_cur = _project_sparse(jax.random.normal(k_mom, shape=qc.shape, dtype=dtype), dc, facc)
+                    H0 = beta_val * uc + 0.5 * jnp.sum(p_cur * p_cur)
+                    qp, pp, up, gp, dp, facp, crp, ok_f, md_f = _traj(qc, p_cur, uc, gc, dc, facc, cc, dt_eff)
+                    qb, pb, _, _, _, _, _, ok_r, md_r = _traj(qp, -pp, up, gp, dp, facp, crp, dt_eff)
+                    rev_ok = (
+                        ok_f
+                        & ok_r
+                        & (jnp.max(jnp.abs(qb - qc)) < rev_tol)
+                        & (jnp.max(jnp.abs(pb + p_cur)) < rev_tol)
+                    )
+                    H1 = beta_val * up + 0.5 * jnp.sum(pp * pp)
+                    dH = H1 - H0
+                    acc = rev_ok & jnp.isfinite(dH) & jnp.isfinite(up) & (jnp.log(jax.random.uniform(k_acc, dtype=dtype)) < -dH)
+                    qn = jnp.where(acc, qp, qc)
+                    un = jnp.where(acc, up, uc)
+                    gn = jnp.where(acc, gp, gc)
+                    dn = jnp.where(acc, dp, dc)
+                    facn = jnp.where(acc, facp, facc)
+                    crn = jnp.where(acc, crp, cc)
+                    p_chk = jnp.where(acc, pp, p_cur)
+                    t_res = jnp.max(jnp.abs(_j_mv(dn, p_chk)))
+                    return (qn, un, gn, dn, facn, crn), (qn, acc.astype(dtype), crn, t_res, jnp.maximum(md_f, md_r))
+
+                _, (qs, accs, c_ress, t_ress, mds) = jax.lax.scan(
+                    mh_step, (q0, u0, g0, d0, fac0, c0), jax.random.split(c_key, n_steps_chunk)
+                )
+                return qs, accs, c_ress, t_ress, jnp.max(mds)
+
+            return jax.vmap(single_chain)(chain_keys, q0_b)
+
+        fn = jax.jit(_run_chunk)
+        compiled_cache[cache_key] = fn
+        return fn
+
+    def _bucket_cap(n: int) -> int:
+        if n <= 64:
+            return 64
+        padded = int(np.ceil(1.25 * n))
+        return int(np.ceil(padded / 256.0) * 256)
+
+    samples_chunks, accs_chunks = [], []
+    max_c_all, max_t_all, n_replays = 0.0, 0.0, 0
+    active_vf_counts, active_ee_counts = [], []
+    cur_skin, cur_cap_vf, cur_cap_ee = float(skin), 0, 0
+    rem, chunk_idx, cur_key = int(n_samples), 0, key
+
+    while rem > 0:
+        n_step = min(chunk_size, rem)
+        cur_key, chunk_key = jax.random.split(cur_key)
+        c_keys = jax.random.split(chunk_key, n_chains)
+
+        q_start_np = np.asarray(q_cur_batch, dtype=np.float64).reshape((n_chains, n_verts, 3))
+        v_min_j = jnp.asarray(np.min(q_start_np, axis=0), dtype=dtype)
+        v_max_j = jnp.asarray(np.max(q_start_np, axis=0), dtype=dtype)
+
+        while True:
+            bp = build_broadphase_contact_pairs(
+                mesh, q=q_start_np, cutoff=float(thickness) + cur_skin, mollifier_factor=mollifier_factor
+            )
+            n_vf_cur, n_ee_cur = len(bp.vf_pairs), len(bp.ee_pairs)
+            if n_vf_cur > cur_cap_vf:
+                cur_cap_vf = _bucket_cap(n_vf_cur)
+            if n_ee_cur > cur_cap_ee:
+                cur_cap_ee = _bucket_cap(n_ee_cur)
+            vf_p, ee_p, eps_p = _pad_pairs(bp, cur_cap_vf, cur_cap_ee)
+
+            runner = _get_chunk_runner(n_step, cur_cap_vf, cur_cap_ee)
+            qs_c, accs_c, c_ress_c, t_ress_c, mds_c = runner(
+                c_keys, q_cur_batch, vf_p, ee_p, eps_p, v_min_j, v_max_j
+            )
+            max_excursion = float(jnp.max(mds_c))
+            if 2.0 * max_excursion < cur_skin:
+                active_vf_counts.append(n_vf_cur)
+                active_ee_counts.append(n_ee_cur)
+                samples_chunks.append(qs_c)
+                accs_chunks.append(accs_c)
+                max_c_all = max(max_c_all, float(jnp.max(c_ress_c)))
+                max_t_all = max(max_t_all, float(jnp.max(t_ress_c)))
+                q_cur_batch = qs_c[:, -1, :]
+                break
+            n_replays += 1
+            cur_skin = max(2.0 * cur_skin, 2.5 * max_excursion)
+
+        rem -= n_step
+        chunk_idx += 1
+
+    return VerletCHMCStats(
+        samples=jnp.concatenate(samples_chunks, axis=1),
+        accept_rate=jnp.mean(jnp.concatenate(accs_chunks, axis=1)),
+        max_constraint_residual=jnp.array(max_c_all, dtype=dtype),
+        max_tangent_residual=jnp.array(max_t_all, dtype=dtype),
+        n_chunks=chunk_idx,
+        n_replays=n_replays,
+        mean_active_vf=float(np.mean(active_vf_counts)),
+        mean_active_ee=float(np.mean(active_ee_counts)),
+        skin=cur_skin,
+    )

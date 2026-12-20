@@ -474,15 +474,19 @@ def build_kresling_tower_problem(
     k_diag: float = 1500.0,
     k_chord: float = 200.0,
     k_hinge: float = 0.1,
+    k_ring_crease: float = 0.0,
+    story_hinge_biases: Sequence[float] | None = None,
     thickness: float = 0.08,
     kappa: float = 2500.0,
 ) -> Tuple[BenchmarkProblem, Callable[[np.ndarray], np.ndarray], np.ndarray, float, float]:
     """Build a multi-story alternating Kresling tower with ``2^n_stories`` bistable branches.
 
     Bottom ring is pinned; upper polygon rings and vertical bars are held strictly rigid;
-    diagonal bars (driving bistable snapping), upper-ring stiffening chords, symmetric
-    midpoint dihedral hinges (with ``k_ring_crease = 0`` for exact degeneracy across all
-    ``2^n_stories`` branches), and finite-thickness VF/EE IPC barriers enter ``U(q)``.
+    diagonal bars (driving bistable snapping), upper-ring stiffening chords, dihedral
+    hinges, and finite-thickness VF/EE IPC barriers enter ``U(q)``. With
+    ``k_ring_crease = 0.0`` and ``story_hinge_biases = None``, all ``2^n_stories`` states
+    are exactly degenerate; setting ``k_ring_crease > 0`` and per-story ``story_hinge_biases``
+    creates a coupled, non-degenerate energy landscape with distinct branch energies.
 
     Returns:
         ``(problem, branch_fn, exact_branch_states, h_col, tw_col)`` where
@@ -502,7 +506,7 @@ def build_kresling_tower_problem(
         chirality="alternating",
         k_bar=0.0,
         k_crease=k_hinge,
-        k_ring_crease=0.0,
+        k_ring_crease=k_ring_crease,
     )
     n_verts = int(m_dep.vertices.shape[0])
     n_branches = 1 << n_stories
@@ -561,7 +565,21 @@ def build_kresling_tower_problem(
         [np.asarray(dihedral_angles(jnp.asarray(exact_states[b].reshape((n_verts, 3))), hinges_j)) for b in range(n_branches)],
         axis=0,
     )
-    phi_mid_j = jnp.asarray(np.arctan2(np.mean(np.sin(phi_all), axis=0), np.mean(np.cos(phi_all), axis=0)))
+    phi_mid_np = np.arctan2(np.mean(np.sin(phi_all), axis=0), np.mean(np.cos(phi_all), axis=0))
+    if story_hinge_biases is not None:
+        if len(story_hinge_biases) != n_stories:
+            raise ValueError(f"story_hinge_biases length ({len(story_hinge_biases)}) != n_stories ({n_stories}).")
+        for idx, (_, j, k, _) in enumerate(m_dep.hinges):
+            lo, hi = (int(j), int(k)) if j < k else (int(k), int(j))
+            r_lo, r_hi = lo // n_sides, hi // n_sides
+            if r_hi == r_lo + 1 and (hi - lo) == n_sides:
+                phi_mid_np[idx] = float(
+                    np.arctan2(
+                        np.sin(phi_mid_np[idx] + story_hinge_biases[r_lo]),
+                        np.cos(phi_mid_np[idx] + story_hinge_biases[r_lo]),
+                    )
+                )
+    phi_mid_j = jnp.asarray(phi_mid_np, dtype=jnp.float64)
     pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
 
     def constraint_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
@@ -834,6 +852,7 @@ def run_branch_coverage_benchmark(
     global_opt_restarts: int = 64,
     global_opt_std: float = 0.8,
     pt_rw_steps_per_swap: int | None = None,
+    step_jitter: float = 0.0,
     seed: int = 0,
     verbose: bool = True,
 ) -> List[BranchCoverageResult]:
@@ -868,6 +887,7 @@ def run_branch_coverage_benchmark(
         prob.q0, prob.potential_fn, prob.constraint_fn, betas, keys[0],
         n_rounds=n_rounds, n_chains=n_chains, step_size=dts, n_leapfrog=n_leapfrog,
         chmc_steps_per_swap=chmc_steps_per_swap, swap_scheme="deo", newton_iters=newton_iters,
+        step_jitter=step_jitter,
     )
     pt.samples.block_until_ready()
     pt_wall = time.perf_counter() - t0

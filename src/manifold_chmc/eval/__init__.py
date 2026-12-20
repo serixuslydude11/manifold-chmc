@@ -23,6 +23,13 @@ from .benchmarks import (
     run_scaling_benchmark,
     save_results_json,
 )
+from .deliverables import (
+    build_overleaf_bundle_zip,
+    build_paper_preview_html,
+    build_poster_48x36,
+    build_presentation_deck_html,
+    generate_all_deliverables,
+)
 from .figures import (
     generate_all_figures,
     plot_fig1_scaling_and_penalty,
@@ -30,6 +37,7 @@ from .figures import (
     plot_fig3_inverse_design,
     plot_fig4_crease_patterns,
     plot_fig5_verlet_and_s3,
+    plot_fig6_extensions,
 )
 from .visualize import (
     plot_benchmark_summary,
@@ -67,5 +75,11 @@ __all__ = [
     "plot_fig3_inverse_design",
     "plot_fig4_crease_patterns",
     "plot_fig5_verlet_and_s3",
+    "plot_fig6_extensions",
     "generate_all_figures",
+    "build_presentation_deck_html",
+    "build_poster_48x36",
+    "build_overleaf_bundle_zip",
+    "build_paper_preview_html",
+    "generate_all_deliverables",
 ]

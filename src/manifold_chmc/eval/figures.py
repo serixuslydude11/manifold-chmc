@@ -254,7 +254,7 @@ def plot_fig2_branch_discovery(
 
     bar_colors = [C_BLUE, C_SKY, C_GREEN, C_ORANGE]
     bars = ax2.bar(labels_b, counts, width=0.55, color=bar_colors, edgecolor=C_DARK, lw=0.8)
-    ax2.axhline(uniform, color=C_DARK, ls="--", lw=1.3, label=f"Exact degenerate uniform ({uniform:.0f})")
+    ax2.axhline(uniform, color=C_DARK, ls="--", lw=1.3, label=f"Equal-1/4 reference ({uniform:.0f})")
     for bar, c in zip(bars, counts):
         ax2.text(
             bar.get_x() + bar.get_width() / 2,
@@ -736,6 +736,149 @@ def plot_fig5_verlet_and_s3(
     return _save_fig(fig, Path(out_dir) / "fig5_verlet_scaling_and_s3_tower")
 
 
+def plot_fig6_extensions(
+    asym_json: str | Path,
+    contact_json: str | Path,
+    verlet_json: str | Path,
+    out_dir: str | Path,
+) -> Tuple[Path, Path]:
+    """Figure 6: (A) Asymmetric entropic stabilization; (B) Quad vs IPC contact; (C) 1,083-DOF RCM-banded RATTLE."""
+    _apply_pub_style()
+    asym = json.loads(Path(asym_json).read_text(encoding="utf-8"))
+    cb = json.loads(Path(contact_json).read_text(encoding="utf-8"))
+    vj = json.loads(Path(verlet_json).read_text(encoding="utf-8"))
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15.6, 4.6))
+
+    # Panel A: Asymmetric coupled 2-story Kresling — entropic stabilization
+    names = asym["branch_names"]
+    x = np.arange(len(names))
+    w = 0.25
+    p_u = np.array(asym["boltzmann_energy_only_probs"]) * 100.0
+    p_lap = np.array(asym["manifold_laplace_free_energy_probs"]) * 100.0
+    p_pt = np.array(asym["pooled_pt_chmc_probs"]) * 100.0
+
+    ax1.bar(x - w, p_u, width=w, color="#CCCCCC", edgecolor=C_DARK, lw=0.7, label=r"Energy-only $e^{-\beta U}$ (ignores entropy)")
+    ax1.bar(x, p_lap, width=w, color=C_SKY, edgecolor=C_DARK, lw=0.7, label=r"Manifold Laplace $e^{-\beta U}|Z^\top H Z|^{-1/2}$")
+    ax1.bar(x + w, p_pt, width=w, color=C_BLUE, edgecolor=C_DARK, lw=0.7, label=r"PT-CHMC (pooled, $\hat{R}=1.036$)")
+
+    ax1.annotate(
+        "Highest energy (U=1.70),\nyet MOST populated (~39%)\nvia manifold entropy!",
+        xy=(3 + w, p_pt[3]),
+        xytext=(1.55, 55.0),
+        fontsize=7.1,
+        color=C_BLUE,
+        arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.95},
+    )
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([f"{n}\n(U={u:.2f})" for n, u in zip(names, asym["equilibrium_energies"])], fontsize=7.6)
+    ax1.set_ylabel("Equilibrium Basin Occupancy (%)")
+    ax1.set_ylim(0, 72)
+    ax1.set_title("(A) Asymmetric 2-Story Entropic Stabilization")
+    ax1.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.9)
+
+    # Panel B: Contact-aware baseline comparison (Quadratic penalty sweep vs C2 IPC) on Kresling
+    k_rows = cb["kresling"]
+    quad_rows = [r for r in k_rows if r["contact_model"] == "quadratic"]
+    ipc_row = next(r for r in k_rows if r["contact_model"] == "ipc" and r["kappa"] > 0)
+
+    kaps = np.array([r["kappa"] for r in quad_rows], dtype=float)
+    strokes = np.array([r["stroke"] for r in quad_rows], dtype=float)
+    d_cols = np.array([r["min_d_col_opt"] for r in quad_rows], dtype=float)
+
+    l1, = ax2.semilogx(kaps, strokes, "s-", color=C_VERMILION, lw=2.0, ms=6.2, label="Quad penalty: Kresling stroke")
+    l2 = ax2.axhline(ipc_row["stroke"], color=C_BLUE, ls="--", lw=1.8, label=f"C² IPC (k=500): stroke={ipc_row['stroke']:.3f}")
+    ax2.set_xlabel(r"Quadratic Contact Penalty Stiffness $\kappa_q$")
+    ax2.set_ylabel("Kresling Axial Stroke (higher is better)", color=C_VERMILION)
+    ax2.tick_params(axis="y", labelcolor=C_VERMILION)
+    ax2.set_ylim(0.40, 0.78)
+    ax2.set_title("(B) Quadratic Contact Penalty vs. C² IPC")
+
+    ax2_r = ax2.twinx()
+    ax2_r.spines["top"].set_visible(False)
+    ax2_r.grid(False)
+    l3, = ax2_r.semilogx(kaps, d_cols, "o:", color=C_GREEN, lw=1.9, ms=5.8, label=r"Quad penalty: clearance $d_{\mathrm{col}}$")
+    l4 = ax2_r.axhline(ipc_row["min_d_col_opt"], color=C_SKY, ls="-.", lw=1.5, label=f"C² IPC: d_col={ipc_row['min_d_col_opt']:.3f}")
+    ax2_r.set_ylabel(r"Collapsed Panel Clearance $d_{\mathrm{col}}$", color=C_GREEN)
+    ax2_r.tick_params(axis="y", labelcolor=C_GREEN)
+    ax2_r.set_ylim(0.0, 0.21)
+
+    ax2.annotate(
+        "Soft k=50 crushes\n(d=0.026, ΔU=+12.8!)",
+        xy=(50.0, strokes[0]),
+        xytext=(140.0, 0.67),
+        fontsize=7.0,
+        color=C_VERMILION,
+        arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.20", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.95},
+    )
+    ax2.annotate(
+        "Stiff k≥5e3 over-clamps\n(-11.6% stroke loss)",
+        xy=(50000.0, strokes[-1]),
+        xytext=(1400.0, 0.42),
+        fontsize=7.0,
+        color=C_DARK,
+        arrowprops={"arrowstyle": "->", "color": C_DARK, "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.20", "fc": "#FFF7EC", "ec": C_ORANGE, "alpha": 0.95},
+    )
+    ax2.legend(handles=[l1, l2, l3, l4], loc="upper right", frameon=True, framealpha=0.94, fontsize=6.6)
+
+    # Panel C: Sparse-Assembled vs RCM-Banded Cholesky RATTLE scaling past 1,000 DOFs
+    sp_rows = vj.get("sparse_1000dof_scaling", [])
+    s_cho = sorted([r for r in sp_rows if r["gram_solver"] == "sparse_cholesky"], key=lambda r: r["n_dofs"])
+    b_cho = sorted([r for r in sp_rows if r["gram_solver"] == "banded_cholesky"], key=lambda r: r["n_dofs"])
+
+    if s_cho and b_cho:
+        d_s = [r["n_dofs"] for r in s_cho]
+        t_s = [r["wall_time_incl_jit_s"] for r in s_cho]
+        d_b = [r["n_dofs"] for r in b_cho]
+        t_b = [r["wall_time_incl_jit_s"] for r in b_cho]
+        ax3.plot(d_s, t_s, "s--", color=C_VERMILION, lw=2.0, ms=6.5, label=r"Sparse $G$ + Dense $O(M^3)$ Cholesky")
+        ax3.plot(d_b, t_b, "o-", color=C_BLUE, lw=2.3, ms=7.0, label=r"RCM-Banded $O(M b^2)$ Cholesky (pure JAX)")
+        for r in b_cho:
+            if r["n_dofs"] < 600:
+                xo, yo = 14, 12
+            elif r["n_dofs"] < 1000:
+                xo, yo = 14, -26
+            else:
+                xo, yo = -12, -28
+            ax3.annotate(
+                f"{r['wall_time_incl_jit_s']:.0f}s\n(bw={r['rcm_bandwidth']}, {r['pair_reduction_factor']:.0f}×)",
+                xy=(r["n_dofs"], r["wall_time_incl_jit_s"]),
+                xytext=(xo, yo),
+                textcoords="offset points",
+                ha="center",
+                fontsize=7.2,
+                color=C_BLUE,
+                fontweight="bold",
+            )
+        top_b = b_cho[-1]
+        top_s = s_cho[-1]
+        speedup = top_s["wall_time_incl_jit_s"] / top_b["wall_time_incl_jit_s"]
+        ax3.annotate(
+            f"O(M b²) beats O(M³) past M≈800!\n"
+            f"{top_b['n_dofs']} DOFs ({top_b['n_constraints']} constr,\n"
+            f"{(top_b['total_vf_pairs']+top_b['total_ee_pairs'])//1000}k pairs): {speedup:.2f}× faster,\n"
+            f"|c|={top_b['max_constraint_residual']:.1e}, 0 hits",
+            xy=(top_b["n_dofs"], top_b["wall_time_incl_jit_s"]),
+            xytext=(480, 148),
+            fontsize=7.0,
+            color=C_DARK,
+            arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
+            bbox={"boxstyle": "round,pad=0.24", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.96},
+        )
+        ax3.set_xlim(455, max(d_b) + 95)
+        ax3.set_ylim(0, max(max(t_s), max(t_b)) * 1.42)
+    ax3.set_xlabel("Ambient Dimension (DOFs)")
+    ax3.set_ylabel("Wall-Clock Runtime (s, 8×120 steps, incl. JIT)")
+    ax3.set_title("(C) Breaking 1,000+ DOFs: RCM-Banded RATTLE")
+    ax3.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=7.0)
+
+    fig.tight_layout(w_pad=2.1)
+    return _save_fig(fig, Path(out_dir) / "fig6_extensions_validation")
+
+
 def generate_all_figures(
     phase4_json: str | Path = "docs/phase4_benchmarks.json",
     penalty_json: str | Path = "docs/penalty_sweep.json",
@@ -743,6 +886,8 @@ def generate_all_figures(
     stent_json: str | Path = "exports/stent_design_results.json",
     verlet_json: str | Path = "docs/high_dof_verlet_scaling.json",
     s3_json: str | Path = "docs/kresling_s3_branches.json",
+    asym_json: str | Path = "docs/asymmetric_kresling.json",
+    contact_json: str | Path = "exports/contact_baseline_comparison.json",
     out_dir: str | Path = "exports/figures",
 ) -> Dict[str, Tuple[Path, Path]]:
     """Generate all publication-grade static figures (.png 300 DPI + vector .svg)."""
@@ -757,6 +902,10 @@ def generate_all_figures(
     if Path(verlet_json).exists() and Path(s3_json).exists():
         figs["fig5_verlet_scaling_and_s3_tower"] = plot_fig5_verlet_and_s3(
             phase4_json, verlet_json, s3_json, out
+        )
+    if Path(asym_json).exists() and Path(contact_json).exists() and Path(verlet_json).exists():
+        figs["fig6_extensions_validation"] = plot_fig6_extensions(
+            asym_json, contact_json, verlet_json, out
         )
     return figs
 

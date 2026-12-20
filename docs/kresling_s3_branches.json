@@ -9,22 +9,24 @@
       "n_branches_found": 8,
       "coverage": 1.0,
       "branch_counts": {
-        "0": 526,
-        "1": 114,
-        "2": 198,
-        "3": 74,
-        "4": 242,
-        "5": 54,
-        "6": 118,
-        "7": 114
+        "0": 540,
+        "1": 296,
+        "2": 358,
+        "3": 768,
+        "4": 448,
+        "5": 350,
+        "6": 1224,
+        "7": 1136
       },
-      "wall_time_s": 64.9801204999967,
-      "max_constraint_residual": 9.998002425959385e-12,
-      "max_tangent_residual": 7.812861468892152e-12,
-      "min_panel_distance": 0.07680762232475653,
+      "wall_time_s": 311.0276174590108,
+      "max_constraint_residual": 9.99955673819386e-12,
+      "max_tangent_residual": 7.454037387333301e-12,
+      "min_panel_distance": 0.059797216788284445,
       "n_self_intersections": 0,
-      "round_trips": 72,
-      "notes": "K=10, swap=[0.58, 0.59, 0.57, 0.61, 0.57, 0.58, 0.57, 0.59, 0.61]"
+      "round_trips": 279,
+      "rhat_height": 1.0965205721069258,
+      "tv_vs_uniform": 0.2359375,
+      "notes": "K=10, 8x800 rounds (jitter=0.15), R-hat=1.097, swap=[0.59, 0.6, 0.57, 0.58, 0.56, 0.58, 0.57, 0.57, 0.57]"
     },
     {
       "problem_name": "kresling_s3_n4",

@@ -263,3 +263,37 @@
   - 60-DOF Waterbomb Stent (`d_hat = 0.25`): `theta_zero` arrests at same outer radius (`1.1156` vs. `1.1164`) while wasting `2.04×` actuation effort (`||theta||^2 = 9.538` vs. `4.666`) and causing `4.62×` higher contact energy (`0.0290` vs. `0.0063``true_loss = 1.2449` vs. `1.1002`).
 - **Physical Cardstock Status:** Unperformed prediction; blind protocol archived in `docs/physical_fold_test_checklist.md`.
 - **Full Automated Verification (`float64`):** `.venv/bin/pytest -v -s` -> **`33 passed in 190.47s`** (including pooled-bias `ESS_ref`/`ESJD`9-method branch discovery with `PT-RW-MCMC` + `L-BFGS-B global`and non-tautological same-thick-physics tests for both Kresling and 60-DOF stent).
+
+
+---
+
+## 2026-12-20 — Scientific Extensions (Asymmetric Entropic StabilizationQuadratic Contact Baseline1,083-DOF RCM-Banded Cholesky) & Complete Presentation/Print Deliverables
+
+- **Asymmetric Ring-Coupled 2-Story Kresling Tower (`docs/asymmetric_kresling.json``36` DOFs`28` constraints):**
+  - Parameters: `k_hinge = 0.5`inter-story `k_ring_crease = 0.25``story_hinge_biases = (+0.12-0.06)` rad`beta_cold = 3.0`.
+  - Exact equilibrium energies (4 strictly distinct branches): `DD = 1.5916``DC = 1.6332``CD = 1.2946` (global minimum)`CC = 1.7040` (global maximum).
+  - Naive energy-only Boltzmann weights `exp(-3 U)`: `[0.19860.17530.48420.1418]` (`TV = 0.2558` vs. pooled `PT-CHMC`).
+  - Exact curved-manifold Laplace free-energy weights `exp(-3 U) |det(Z^T H_Lag Z)|^{-1/2}`: `[0.05540.14160.43310.3699]` (`TV = 0.0696` vs. pooled `PT-CHMC`).
+  - Bidirectional `PT-CHMC (DEOK=10beta_min=0.048x640 roundsburn_in=160jitter=0.15)`:
+    - Init `100% DD`: `4/4``[0.08960.14430.40680.3594]`**`R-hat = 1.0362`**`156` round tripsswap `49–57%``max|c| = 1.00e-11``min_d = 0.0707``0` hits (`106.9s`).
+    - Init `100% CC`: `4/4``[0.03750.21350.32030.4286]``R-hat = 1.0891``141` round tripsswap `51–55%``max|c| = 1.00e-11``min_d = 0.0603``0` hits (`95.2s`).
+    - Pooled `PT-CHMC`: **`[0.06350.17890.36350.3940]`** — highest-energy `CC` becomes the most populated state via curved-manifold entropic stabilization!
+  - Baselines on identical asymmetric tower: `PT-RW-MCMC (DEO)` `1/4` (`2` RT`|c| = 0.117`trapped in `CC`); global `L-BFGS-B (R=64std=0.8)` `3/4`only `6/64` valid (`90.6%` failmissed ground state `CD`).
+- **Extended 3-Story Kresling Tower (`docs/kresling_s3_branches.json``48` DOFs`8` branches):**
+  - Extended `PT-CHMC (DEOK=108x800 roundsburn_in=160jitter=0.15)` produced **`5,120` cold samples****`8/8 (100%)`****`279` round trips**swap `56–60%``R-hat = 1.0965`counts `[54029635876844835012241136]``max|c| = 1.00e-11``min_d = 0.0598``0` hits (`311.0s`)matching exact Laplace entropic weights (`S=3: [0.0150.0490.0530.1520.0430.1250.1520.411]`).
+- **Head-to-Head Contact Baseline: $C^1$ Quadratic Soft-Contact Penalty vs. $C^2$ IPC (`exports/contact_baseline_comparison.json`):**
+  - Implemented `quadratic_contact_penalty` and `quadratic_contact_energy` in `contact.py`; verified via `jax.test_util.check_grads(...eps=1e-6)` in `float64` (`rel_err = 2.93e-9`).
+  - **24-DOF Kresling IFT (`d_hat = 0.16`):** `Quad (k=50)` crushes to `d_col = 0.0264` (`-177.8°`same-thick `gap = +12.83`true loss `+81.21`); `Quad (k=500)` `stroke = 0.476loss = -0.914`; `Quad (k=5e35e4)` over-clamps (`d_col = 0.159–0.160``stroke = 0.447 / 0.441``-10.4%` to `-11.6%`true loss `-0.938 / -0.904`); **`C^2 IPC (k=500)` wins overall (`stroke = 0.499d_col = 0.1324gap = -0.113true loss = -0.985`)**.
+  - **60-DOF Stent IFT (`d_hat = 0.25`):** Tuned `Quad (k=50..5e4)` matches IPC closely (`R_max = 1.1164``-35.75%` area`act = 4.63–4.65` vs `4.67`true loss `1.099–1.100`).
+  - **Hot `PT-CHMC` (`beta_0 = 0.15d_hat = 0.08`):** At equal `k=2500``Quad` lets hot-replica panels crush to **`min_d_all = 0.00073`** (`26×` closer to zero than IPC's `0.01912`); hardening to `k=2.5e5` drops hot acceptance `0.971 -> 0.894`.
+- **Breaking `1,000+` DOFs via Exact Sparse Bar-Gauge Gram Assembly + Pure-JAX RCM-Banded `O(M b²)` Cholesky (`docs/high_dof_verlet_scaling.json`):**
+  - Algebraic parity vs. dense `jacrev` + dense Cholesky: `max|G_dense - G_sparse| = 8.882e-16``max|x_dense - x_banded| = 1.563e-12` (`bw = 17` on `miura_2x2`).
+  - Apple Silicon CPU scaling (`8` chains × `120` steps`L=4jitter=0.15`incl. JIT):
+    - `miura_6x6` (`507` DOFs`M=462bw=42``149,461` pairs pruned `5.4×`): `sparse_cholesky = 80.30s``banded_cholesky = 109.37s``acc = 0.959``|c| = 2.80e-10``0` hits.
+    - `miura_8x8` (`867` DOFs`M=806bw=54``462,289` pairs pruned `15.0×`): `sparse_cholesky = 147.66s`**`banded_cholesky = 124.93s` (`1.18×` faster — exact crossover at `M ≈ 800`)**`acc = 0.983``|c| = 9.93e-12``0` hits.
+    - **`miura_9x9` (`1,083` DOFs`M=1,014bw=60``734,761` pairs pruned `20.5×`):** `sparse_cholesky = 174.10s`**`banded_cholesky = 146.00s` (`1.19×` faster!)**`acc = 0.981``|c| = 1.45e-11``|Jp| = 3.95e-10``min_d = 0.2225``0` hits.
+- **Publication Figure 61:1 Cardstock Print Pack & Presentation/Print Deliverables:**
+  - Regenerated Figures 1–6 (`exports/figures/fig1..fig6.{png,svg}`)including new `fig6_extensions_validation.{png,svg}`.
+  - Exported and visually inspected 7-page true 1:1 mm calibrated `exports/cardstock_print_pack.pdf` (`75.9 KB`50/100 mm rulersblind Specimen A/B labelstiled + 70% stent).
+  - Built `deliverables.py` to produce `exports/presentation_deck.html``exports/poster_48x36.{pdf,png,svg}``exports/paper_overleaf.zip`and `exports/paper_preview.html`.
+- **Full Automated Verification (`float64`):** `.venv/bin/pytest -v -s` -> **`38 passed in 253.91s`** (all 5 new extension tests added: `quadratic_contact_energy` `check_grads`analytical sparse Gram + pure-JAX RCM-banded Cholesky parityasymmetric coupled Kresling branch energiesquadratic IFT + 7-page 1:1 cardstock PDF packand Figures 1–6 / 15-slide HTML deck / 48"×36" poster / Overleaf zip / paper preview).

@@ -609,6 +609,46 @@ def ipc_contact_energy(
     return u_vf + u_ee
 
 
+def quadratic_contact_penalty(
+    d: jnp.ndarray,
+    d_hat: float = 0.05,
+    kappa: float = 500.0,
+) -> jnp.ndarray:
+    """Standard C1 one-sided quadratic soft-contact penalty ``0.5 * kappa * max(0, d_hat - d)^2``.
+
+    Unlike the C2 IPC log-barrier, this penalty has finite energy at ``d = 0`` (allowing
+    penetration/inversion under large forces) and a discontinuous second derivative
+    ``kappa`` at ``d = d_hat``. Provided as a contact-aware baseline for head-to-head
+    comparison against IPC.
+    """
+    active = d < d_hat
+    gap = jnp.where(active, d_hat - d, 0.0)
+    return 0.5 * kappa * gap * gap
+
+
+def quadratic_contact_energy(
+    q: jnp.ndarray,
+    contact_pairs: ContactPairs,
+    thickness: float = 0.05,
+    kappa: float = 500.0,
+) -> jnp.ndarray:
+    """Combined VF + mollified EE quadratic soft-contact penalty energy."""
+    total = jnp.array(0.0, dtype=q.dtype)
+    vf = jnp.asarray(contact_pairs.vf_pairs)
+    if vf.shape[0] > 0:
+        d_vf = _safe_sqrt(point_triangle_distance_sq(q[vf[:, 0]], q[vf[:, 1]], q[vf[:, 2]], q[vf[:, 3]]))
+        total = total + jnp.sum(quadratic_contact_penalty(d_vf, d_hat=thickness, kappa=kappa))
+    ee = jnp.asarray(contact_pairs.ee_pairs)
+    if ee.shape[0] > 0:
+        ea0, ea1 = q[ee[:, 0]], q[ee[:, 1]]
+        eb0, eb1 = q[ee[:, 2]], q[ee[:, 3]]
+        d_ee = _safe_sqrt(edge_edge_distance_sq(ea0, ea1, eb0, eb1))
+        cross = jnp.cross(ea1 - ea0, eb1 - eb0)
+        moll = edge_edge_mollifier(jnp.sum(cross * cross, axis=-1), jnp.asarray(contact_pairs.ee_mollifier_eps, dtype=q.dtype))
+        total = total + jnp.sum(moll * quadratic_contact_penalty(d_ee, d_hat=thickness, kappa=kappa))
+    return total
+
+
 def min_panel_distance(q: jnp.ndarray, contact_pairs: ContactPairs) -> jnp.ndarray:
     """Minimum Euclidean separation across all non-incident VF and disjoint EE pairs."""
     inf = jnp.array(jnp.inf, dtype=q.dtype)

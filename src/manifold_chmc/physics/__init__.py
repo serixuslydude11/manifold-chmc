@@ -14,6 +14,8 @@ from .contact import (
     min_panel_distance,
     pairwise_contact_energy,
     point_triangle_distance_sq,
+    quadratic_contact_energy,
+    quadratic_contact_penalty,
     verlet_skin_max_displacement,
     vertex_face_contact_energy,
 )
@@ -36,5 +38,7 @@ __all__ = [
     "vertex_face_contact_energy",
     "edge_edge_contact_energy",
     "ipc_contact_energy",
+    "quadratic_contact_penalty",
+    "quadratic_contact_energy",
     "min_panel_distance",
 ]

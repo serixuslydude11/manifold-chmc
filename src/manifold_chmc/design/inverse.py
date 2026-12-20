@@ -34,6 +34,7 @@ from manifold_chmc.physics import (
     hinge_energy,
     ipc_contact_energy,
     min_panel_distance,
+    quadratic_contact_energy,
 )
 from manifold_chmc.samplers import (
     ParallelTemperingStats,
@@ -755,6 +756,7 @@ def optimize_kresling_thickness_ift(
     gap_weight: float = 1.0,
     n_opt_steps: int = 30,
     learning_rate: float = 0.015,
+    contact_model: str = "ipc",
     name: str = "finite_thickness_ift",
     verbose: bool = True,
 ) -> KreslingThicknessDesignResult:
@@ -845,7 +847,12 @@ def optimize_kresling_thickness_ift(
             + hinge_energy(q, hinges_j, rest_a, k_hinge_j)
         )
         if kappa > 0.0:
-            u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+            if contact_model == "ipc":
+                u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+            elif contact_model == "quadratic":
+                u = u + quadratic_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+            else:
+                raise ValueError(f"Unknown contact_model {contact_model!r}; expected 'ipc' or 'quadratic'.")
         return u
 
     def height_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
@@ -970,6 +977,7 @@ def optimize_stent_thickness_ift(
     actuation_reg: float = 0.03,
     n_opt_steps: int = 25,
     learning_rate: float = 0.06,
+    contact_model: str = "ipc",
     name: str = "stent_finite_thickness_ift",
     verbose: bool = True,
 ) -> StentThicknessDesignResult:
@@ -1057,7 +1065,12 @@ def optimize_stent_thickness_ift(
         rest_a = phi_dep + theta[0] * m_mid_j + theta[1] * m_diag_j + theta[2] * m_vert_j
         u = hinge_energy(q, hinges_j, rest_a, k_hinge_j)
         if kappa > 0.0:
-            u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+            if contact_model == "ipc":
+                u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+            elif contact_model == "quadratic":
+                u = u + quadratic_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+            else:
+                raise ValueError(f"Unknown contact_model {contact_model!r}; expected 'ipc' or 'quadratic'.")
         return u
 
     def loss_fn(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:

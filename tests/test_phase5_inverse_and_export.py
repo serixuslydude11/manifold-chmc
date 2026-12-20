@@ -467,7 +467,62 @@ def test_publication_static_figures_generation(tmp_path: Path):
     ]
     if all(p.exists() for p in req):
         outs = generate_all_figures(out_dir=tmp_path)
-        assert len(outs) >= 4
+        assert len(outs) >= 6
         for _, (png_p, svg_p) in outs.items():
             assert png_p.exists() and png_p.stat().st_size > 20_000
             assert svg_p.exists() and svg_p.stat().st_size > 10_000
+
+
+def test_quadratic_contact_inverse_design_and_cardstock_pack(tmp_path: Path):
+    from manifold_chmc.geometry import export_cardstock_print_pack_pdf
+
+    # 1. Quadratic soft-contact penalty path inside Kresling IFT optimizer
+    res_q = optimize_kresling_thickness_ift(
+        thickness=0.16,
+        kappa=500.0,
+        contact_model="quadratic",
+        n_opt_steps=2,
+        name="kresling_quad_smoke",
+        verbose=False,
+    )
+    assert res_q.max_constraint_residual < 1e-10
+    assert res_q.stroke > 0.40
+    assert res_q.min_panel_distance_col > 0.10
+
+    # 2. 1:1 calibrated 7-page cardstock PDF print pack export
+    pdf_out = export_cardstock_print_pack_pdf(
+        tmp_path / "cardstock_pack.pdf", phase5_json="exports/phase5_results.json"
+    )
+    assert pdf_out.exists() and pdf_out.stat().st_size > 30_000
+    assert pdf_out.read_bytes().startswith(b"%PDF-")
+
+
+def test_deliverables_generation_deck_poster_overleaf_preview(tmp_path: Path):
+    import zipfile
+    from manifold_chmc.eval import (
+        build_overleaf_bundle_zip,
+        build_paper_preview_html,
+        build_poster_48x36,
+        build_presentation_deck_html,
+    )
+
+    deck_p = build_presentation_deck_html(out_path=tmp_path / "deck.html", repo_root=".")
+    assert deck_p.exists() and deck_p.stat().st_size > 100_000
+    deck_txt = deck_p.read_text(encoding="utf-8")
+    assert deck_txt.count('<section class="slide') == 15
+    assert deck_txt.count("data:image/png;base64,") == 6
+
+    pdf_p, png_p, svg_p = build_poster_48x36(out_stem=tmp_path / "poster", repo_root=".")
+    assert pdf_p.exists() and pdf_p.read_bytes().startswith(b"%PDF-")
+    assert png_p.exists() and png_p.stat().st_size > 200_000
+    assert svg_p.exists() and svg_p.stat().st_size > 200_000
+
+    zip_p = build_overleaf_bundle_zip(out_path=tmp_path / "overleaf.zip", repo_root=".")
+    with zipfile.ZipFile(zip_p) as zf:
+        names = set(zf.namelist())
+        assert "main.tex" in names
+        assert "figures/fig6_extensions_validation.png" in names
+
+    prev_p = build_paper_preview_html(out_path=tmp_path / "preview.html", repo_root=".")
+    assert prev_p.exists() and prev_p.stat().st_size > 100_000
+    assert prev_p.read_text(encoding="utf-8").count("data:image/png;base64,") == 6
