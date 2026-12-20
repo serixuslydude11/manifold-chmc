@@ -55,6 +55,8 @@ def _load_metrics(root: Path) -> Dict[str, object]:
 def build_presentation_deck_html(
     out_path: str | Path = "exports/presentation_deck.html",
     repo_root: str | Path = ".",
+    author: str | None = None,
+    affiliation: str | None = None,
 ) -> Path:
     """Build a self-contained 15-slide interactive HTML5 presentation deck (offline + print-to-PDF)."""
     root = Path(repo_root)
@@ -66,6 +68,14 @@ def build_presentation_deck_html(
     f4 = _img_data_uri(figs_dir / "fig4_crease_patterns.png")
     f5 = _img_data_uri(figs_dir / "fig5_verlet_scaling_and_s3_tower.png")
     f6 = _img_data_uri(figs_dir / "fig6_extensions_validation.png")
+    f7_p = figs_dir / "fig7_advanced_physics_and_logic.png"
+    f7 = _img_data_uri(f7_p) if f7_p.exists() else ""
+    adv_p = root / "exports/advanced_physics_results.json"
+    adv = json.loads(adv_p.read_text(encoding="utf-8")) if adv_p.exists() else None
+    author_line = ""
+    if author or affiliation:
+        parts = [html.escape(p) for p in (author, affiliation) if p]
+        author_line = f'<p class="author-line">{" · ".join(parts)}</p>'
 
     # Dynamic headline metrics from real JSONs
     scaling = m["p4"]["scaling"]
@@ -106,6 +116,7 @@ def build_presentation_deck_html(
           <div class="pill">PURE-JAX (FLOAT64) · $0 BUDGET · ZERO EXTERNAL DATASETS</div>
           <h1>Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials via Symplectic <code>RATTLE-CHMC</code></h1>
           <p class="subtitle">Curved Holonomic Constraint Manifolds · Smooth C² Panel Contact · Non-Reversible Parallel Tempering · Accept/Reject-Free Inverse Design</p>
+          {author_line}
           <div class="badge-grid">
             <div class="badge"><div class="val">R&#770; ≤ {max_rhat:.3f}</div><div class="lbl">Converged 12→243 DOFs<br>{min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× faster ESJD/s</div></div>
             <div class="badge"><div class="val">{top_dofs:,} DOFs</div><div class="lbl">RCM-Banded Exact Verlet<br>{top_pairs//1000:,}k pairs · 0 collisions</div></div>
@@ -269,27 +280,38 @@ def build_presentation_deck_html(
             <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune)</span>
           </div>
         </section>""",
-        # Slide 11: Figure 4 + Live Links
+        # Slide 11: Figure 7 (Advanced Physics & Programmable Logic)
+        (f"""
+        <section class="slide">
+          <h2>10. Advanced Physics: IPC Dry Friction, 60-DOF NiTi Stent &amp; S=2 Logic</h2>
+          <img class="fig-img" src="{f7}" alt="Figure 7: Advanced physics and programmable logic"/>
+          <div class="takeaway-row">
+            <span><b>IPC Dry Friction (μ=0.35):</b> W<sub>diss</sub>={adv['friction_hysteresis']['mu_035']['dissipated_energy']:.1f} (μ=0: 0.00), |c|=2.0×10⁻¹⁵</span>
+            <span><b>NiTi Thermal Stent (20→37°C):</b> +{adv['niti_thermal_stent']['area_expansion_pct']:.1f}% area, d<sub>min</sub>={adv['niti_thermal_stent']['min_d_sweep']:.3f} (IFT err {adv['niti_thermal_stent']['ift_vs_fd_max_err']:.1e})</span>
+            <span><b>S=2 Sequential Logic:</b> DD→CD (F<sub>c1</sub>={adv['s2_sequential_logic']['f_crit_dd_to_cd']:.2f}) → CC (F<sub>c2</sub>={adv['s2_sequential_logic']['f_crit_cd_to_cc']:.2f}), DC suppressed +{adv['s2_sequential_logic']['selectivity_gap_dc_minus_cd']:.2f}</span>
+          </div>
+        </section>""" if (f7 and adv) else ""),
+        # Slide 12: Figure 4 + Live Links
         f"""
         <section class="slide">
-          <h2>10. Sub-$1 Cardstock Print Pack &amp; Interactive 3D Models</h2>
+          <h2>11. Sub-$1 Cardstock Print Pack &amp; Interactive 3D Models</h2>
           <img class="fig-img" src="{f4}" alt="Figure 4: Isometric crease patterns"/>
           <div class="takeaway-row">
             <span><b>Exact isometric unfolding:</b> err ≤ 1.3×10⁻¹⁵ · 9 watertight <code>.stl</code> meshes · 7-page 1:1 calibrated <code>cardstock_print_pack.pdf</code></span>
             <span><b>Status:</b> Physical fold test scripted (blind A/B protocol), not yet performed.</span>
-            <span><a class="demo-btn" href="kresling_pt_snapping.html" target="_blank">▶ 3D Kresling PT Animation</a> <a class="demo-btn" href="stent_ift_deployment.html" target="_blank">▶ 3D Stent Crimping</a></span>
+            <span><a class="demo-btn" href="kresling_pt_snapping.html" target="_blank">▶ 3D Kresling PT</a> <a class="demo-btn" href="stent_ift_deployment.html" target="_blank">▶ 3D Stent Crimp</a> <a class="demo-btn" href="niti_thermal_stent_deployment.html" target="_blank">▶ 3D NiTi (20→37°C)</a></span>
           </div>
         </section>""",
-        # Slide 12: Limitations & Roadmap
+        # Slide 13: Limitations & Roadmap
         f"""
         <section class="slide">
-          <h2>11. Verification Summary, Honest Limitations &amp; Next Steps</h2>
+          <h2>12. Verification Summary, Honest Limitations &amp; Next Steps</h2>
           <div class="two-col">
             <div class="card accent-green">
               <h3>Verified Mathematical Guarantees</h3>
               <ul>
-                <li><b>Automated pytest suite:</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, RATTLE reversibility, Hausdorff measure, DEO detailed balance, KKT-IFT adjoints, Verlet exactness, banded Cholesky parity).</li>
-                <li><b>Zero external datasets · $0 budget:</b> All experiments run locally on Apple Silicon CPU.</li>
+                <li><b>Automated pytest suite (41/41):</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff measure, DEO detailed balance, KKT-IFT, Verlet &amp; RCM-banded Cholesky).</li>
+                <li><b>Zero external datasets · $0 budget:</b> All experiments run locally on Apple Silicon CPU (with turnkey Colab GPU notebook for converged 1,083-DOF &amp; S=4 16-branch sweeps).</li>
                 <li><b>Full transparency:</b> Every figure reads strictly from archived JSON outputs.</li>
               </ul>
             </div>
@@ -297,8 +319,8 @@ def build_presentation_deck_html(
               <h3>Honest Limitations &amp; Roadmap</h3>
               <ul>
                 <li><b>Physical tabletop test:</b> Ready-to-print 1:1 calibrated PDF &amp; blind checklist prepared; measurements pending build.</li>
-                <li><b>Mechanics extensions:</b> Dry Coulomb panel friction, cyclic crease plasticity &amp; viscoelastic hysteresis.</li>
-                <li><b>Scaling beyond 1,083 DOFs:</b> GPU execution (Colab notebook included) + multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
+                <li><b>Further mechanics:</b> Cyclic crease visco-plastic fatigue &amp; multi-ring flared stents.</li>
+                <li><b>Scaling beyond 1,083 DOFs:</b> GPU execution via Colab notebook + multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
               </ul>
             </div>
           </div>
@@ -353,6 +375,7 @@ def build_presentation_deck_html(
         </section>""",
     ]
 
+    slides_html = [s for s in slides_html if s.strip()]
     doc_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -373,6 +396,7 @@ def build_presentation_deck_html(
   .title-slide h1 {{ font-size: 2.05rem; line-height: 1.22; margin: 0; color: #ffffff; }}
   .title-slide code {{ background: rgba(255,255,255,0.16); color: #8be0ff; padding: 2px 8px; border-radius: 6px; }}
   .subtitle {{ font-size: 1.05rem; color: #cce4f7; margin: 0; }}
+  .author-line {{ font-size: 0.96rem; font-weight: 600; color: #8be0ff; margin: 2px 0 0; }}
   .pill {{ display: inline-block; align-self: flex-start; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.08em; background: rgba(86,180,233,0.22); color: #0072B2; padding: 5px 12px; border-radius: 999px; }}
   .title-slide .pill {{ color: #8be0ff; }}
   h2 {{ margin: 0 0 12px; font-size: 1.48rem; color: var(--navy); border-bottom: 2.5px solid var(--blue); padding-bottom: 6px; }}
@@ -457,6 +481,8 @@ def build_presentation_deck_html(
 def build_poster_48x36(
     out_stem: str | Path = "exports/poster_48x36",
     repo_root: str | Path = ".",
+    author: str | None = None,
+    affiliation: str | None = None,
 ) -> Tuple[Path, Path, Path]:
     """Build a print-ready 48\" x 36\" tri-fold ISEF poster board (.pdf, .png, .svg)."""
     root = Path(repo_root)
@@ -496,9 +522,13 @@ def build_poster_48x36(
     ax.text(24.0, 34.75,
             "Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials",
             fontsize=24.0, fontweight="bold", color="#FFFFFF", ha="center", va="center", zorder=3)
+    poster_sub = "via Symplectic Constrained Hamiltonian Monte Carlo (RATTLE-CHMC)  ·  manifold-chmc (Pure-JAX float64, $0 Budget)"
+    if author or affiliation:
+        byline = " · ".join(p for p in (author, affiliation) if p)
+        poster_sub = f"via Symplectic Constrained Hamiltonian Monte Carlo (RATTLE-CHMC)  ·  {byline}"
     ax.text(24.0, 33.75,
-            "via Symplectic Constrained Hamiltonian Monte Carlo (RATTLE-CHMC)  ·  manifold-chmc (Pure-JAX float64, $0 Budget)",
-            fontsize=14.0, color="#BCE0FD", ha="center", va="center", zorder=3)
+            poster_sub,
+            fontsize=13.5, color="#BCE0FD", ha="center", va="center", zorder=3)
 
     badges = [
         (f"R-hat ≤ {max_rhat:.3f} · {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s", "Converged 12→243 DOFs (0 hits)"),
@@ -643,11 +673,12 @@ def build_poster_48x36(
 
     _box(36.4, 0.7, 11.1, 8.1, "9. Verification, Limitations & References", "#0E2944")
     t9 = (
-        "Automated Verification: 38/38 float64 pytest checks passing (exact\n"
-        "grads, QP distances, RATTLE reversibility, Hausdorff measure,\n"
-        "DEO detailed balance, KKT-IFT, Verlet & banded Cholesky).\n\n"
-        "Limitations: Tabletop cardstock measurements not yet recorded;\n"
-        "dry friction & crease plasticity left for future work.\n\n"
+        "Automated Verification: 41/41 float64 pytest checks passing (exact\n"
+        "grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff,\n"
+        "DEO detailed balance, KKT-IFT, NiTi stent, S=2 logic & RCM banded).\n\n"
+        "Extensions & Limitations: IPC dry friction (W_diss=25.5), 60-DOF\n"
+        "NiTi stent (20→37°C, +56% area) & S=2 sequential logic verified;\n"
+        "tabletop cardstock measurements & crease plasticity pending.\n\n"
         "Key References: [1] Andersen (1983) RATTLE · [2] Lelièvre et al.\n"
         "(2019) Constrained HMC · [3] Syed et al. (2022) Non-Reversible PT\n"
         "[4] Liu & Paulino (2017) N5B8 · [5] Li et al. (2020) IPC ·\n"
@@ -670,11 +701,23 @@ def build_poster_48x36(
 def build_overleaf_bundle_zip(
     out_path: str | Path = "exports/paper_overleaf.zip",
     repo_root: str | Path = ".",
+    author: str | None = None,
+    affiliation: str | None = None,
 ) -> Path:
     """Create a self-contained Overleaf-ready .zip containing paper.tex + figures/."""
     root = Path(repo_root)
     tex_src = (root / "docs/paper.tex").read_text(encoding="utf-8")
     tex_fixed = tex_src.replace("../exports/figures/", "figures/")
+    if author or affiliation:
+        auth_tex = author or r"\texttt{manifold-chmc} Research Codebase"
+        aff_tex = affiliation or r"Pure-JAX (\texttt{float64}) Computational Mechanics \& Symplectic Sampling Engine"
+        tex_fixed = re.sub(
+            r"\\author\{.*?\}",
+            lambda _m: f"\\author{{\n  {auth_tex} \\\\\n  \\small {aff_tex}\n}}",
+            tex_fixed,
+            count=1,
+            flags=re.DOTALL,
+        )
 
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -849,7 +892,11 @@ def build_paper_preview_html(
     return out
 
 
-def generate_all_deliverables(repo_root: str | Path = ".") -> Dict[str, Path]:
+def generate_all_deliverables(
+    repo_root: str | Path = ".",
+    author: str | None = None,
+    affiliation: str | None = None,
+) -> Dict[str, Path]:
     """Generate cardstock print pack PDF, 15-slide HTML deck, 48x36 poster, Overleaf zip & paper preview."""
     from manifold_chmc.geometry import export_cardstock_print_pack_pdf
 
@@ -858,9 +905,15 @@ def generate_all_deliverables(repo_root: str | Path = ".") -> Dict[str, Path]:
         root / "exports/cardstock_print_pack.pdf",
         phase5_json=root / "exports/phase5_results.json",
     )
-    deck = build_presentation_deck_html(root / "exports/presentation_deck.html", repo_root=root)
-    p_pdf, p_png, p_svg = build_poster_48x36(root / "exports/poster_48x36", repo_root=root)
-    zip_p = build_overleaf_bundle_zip(root / "exports/paper_overleaf.zip", repo_root=root)
+    deck = build_presentation_deck_html(
+        root / "exports/presentation_deck.html", repo_root=root, author=author, affiliation=affiliation
+    )
+    p_pdf, p_png, p_svg = build_poster_48x36(
+        root / "exports/poster_48x36", repo_root=root, author=author, affiliation=affiliation
+    )
+    zip_p = build_overleaf_bundle_zip(
+        root / "exports/paper_overleaf.zip", repo_root=root, author=author, affiliation=affiliation
+    )
     preview = build_paper_preview_html(root / "exports/paper_preview.html", repo_root=root)
     return {
         "cardstock_print_pack_pdf": print_pack,
@@ -874,6 +927,13 @@ def generate_all_deliverables(repo_root: str | Path = ".") -> Dict[str, Path]:
 
 
 if __name__ == "__main__":
-    outs = generate_all_deliverables(".")
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate manifold-chmc presentation & print deliverables.")
+    parser.add_argument("--repo-root", type=str, default=".")
+    parser.add_argument("--author", type=str, default=None, help="Optional author name for deck, poster & Overleaf tex.")
+    parser.add_argument("--affiliation", type=str, default=None, help="Optional school/lab/advisor line.")
+    cli = parser.parse_args()
+    outs = generate_all_deliverables(cli.repo_root, author=cli.author, affiliation=cli.affiliation)
     for k, p in outs.items():
         print(f"Saved {k}: {p} ({p.stat().st_size:,} B)")

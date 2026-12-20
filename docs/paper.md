@@ -1,7 +1,7 @@
 # Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials via Symplectic Constrained Hamiltonian Monte Carlo (`RATTLE-CHMC`)
 
 **Framework:** `manifold-chmc` (Pure-JAX `float64`, \$0 budget, zero external datasets)  
-**Figures:** [`exports/figures/`](../exports/figures/) · **Verified Data:** [`docs/phase4_benchmarks.json`](phase4_benchmarks.json), [`docs/penalty_sweep.json`](penalty_sweep.json), [`docs/kresling_s3_branches.json`](kresling_s3_branches.json), [`docs/asymmetric_kresling.json`](asymmetric_kresling.json), [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json), [`exports/phase5_results.json`](../exports/phase5_results.json), [`exports/stent_design_results.json`](../exports/stent_design_results.json), [`exports/contact_baseline_comparison.json`](../exports/contact_baseline_comparison.json)
+**Figures:** [`exports/figures/`](../exports/figures/) · **Verified Data:** [`docs/phase4_benchmarks.json`](phase4_benchmarks.json), [`docs/penalty_sweep.json`](penalty_sweep.json), [`docs/kresling_s3_branches.json`](kresling_s3_branches.json), [`docs/asymmetric_kresling.json`](asymmetric_kresling.json), [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json), [`exports/phase5_results.json`](../exports/phase5_results.json), [`exports/stent_design_results.json`](../exports/stent_design_results.json), [`exports/contact_baseline_comparison.json`](../exports/contact_baseline_comparison.json), [`exports/advanced_physics_results.json`](../exports/advanced_physics_results.json)
 
 ---
 
@@ -238,7 +238,15 @@ Because collapsed Kresling stories have softer tangential curvature (larger phas
 | `miura_8x8` | 867 | 806 | 54 | 462,289 | 15.0× | 147.66 s | **124.93 s (1.18×)** | 0.983 | `9.93e-12` | `4.75e-10` | 0 |
 | **`miura_9x9`** | **1,083** | **1,014** | **60** | **734,761** | **20.5×** | 174.10 s | **146.00 s (1.19×)** | **0.981** | **`1.45e-11`** | **`3.95e-10`** | **0** |
 
-**Remaining Computational & Physical Limitations:** The cardstock prediction in §7 has not yet been tested physically. On the $1{,}083$-DOF sheet, the $8 \times 120$-step run measures short-chain throughput rather than full multi-chain equilibrium convergence; long-chain converged sampling at $1{,}000+$ DOFs is an ideal target for free GPU execution (`notebooks/manifold_chmc_colab.ipynb`). On the mechanics side, dry Coulomb friction, cyclic crease plasticity, and visco-plastic cardstock fatigue remain natural next-stage extensions (see full roadmap in [`docs/complete_guide.md`](complete_guide.md)).
+**Remaining Computational & Physical Limitations:** The cardstock prediction in §7 has not yet been tested physically. On the $1{,}083$-DOF sheet, the $8 \times 120$-step CPU run measures short-chain throughput rather than full multi-chain equilibrium convergence; turnkey Colab GPU cells for long-chain converged `miura_9x9` ($\hat{R} < 1.05$) and a 4-story `16`-branch Kresling tower (`S = 4, K = 14`) are provided in [`notebooks/manifold_chmc_colab.ipynb`](../notebooks/manifold_chmc_colab.ipynb).
+
+### 6.1 Advanced Mechanics & Programmable Sequential Logic (IPC Friction, NiTi Thermal Stent & `S = 2` Logic)
+
+![Figure 7: IPC dry friction hysteresis, 60-DOF NiTi thermal stent, and S=2 sequential logic](../exports/figures/fig7_advanced_physics_and_logic.png)
+
+*Figure 7: Three differentiable mechanics extensions ([`exports/advanced_physics_results.json`](../exports/advanced_physics_results.json)). (A) Smooth IPC dry Coulomb friction hysteresis on the 24-DOF Kresling cell ($\mu = 0$ gives $W_{\mathrm{diss}} = 0.000000$; $\mu = 0.35$ produces $W_{\mathrm{diss}} = 25.46$ and $+26.5\%$ peak compressive resistance at $|c| = 2.0 \times 10^{-15}$). (B) 60-DOF thermally actuated NiTi shape-memory stent (`20°C → 37°C`, $T_m = 30^\circ\mathrm{C}$, $k_A / k_M = 2.5\times$) designed via exact KKT-IFT (`max_err = 1.86 × 10^{-10}`): holds safe catheter crimp ($R_{\max} = 1.1164, d_{\min} = 0.2462$) and self-deploys $+56.0\%$ in area to $R_{\max} = 1.3942$ (target $1.39$) with zero collisions. (C) 36-DOF `S = 2` programmable sequential snapping logic via multi-equilibrium KKT-IFT (`max_err = 4.79 × 10^{-9}`): under Gibbs enthalpy $G_k(F) = U_k + F h_k$, the tower switches sequentially `DD → CD` at $F_{c1} = 0.183$ and `CD → CC` at $F_{c2} = 2.481$ while suppressing wrong-order `DC` by $\Delta U = +0.761$ for all $F \ge 0$.*
+
+Cyclic crease plasticity and visco-plastic cardstock fatigue remain natural next-stage material extensions (see full roadmap in [`docs/complete_guide.md`](complete_guide.md)).
 
 ---
 

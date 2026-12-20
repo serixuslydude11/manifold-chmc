@@ -666,3 +666,207 @@ def min_panel_distance(q: jnp.ndarray, contact_pairs: ContactPairs) -> jnp.ndarr
         min_ee = _safe_sqrt(jnp.min(ee_sq))
 
     return jnp.minimum(min_vf, min_ee)
+
+
+@jax.tree_util.register_pytree_node_class
+@dataclass(frozen=True)
+class FrictionContactState:
+    """Lagged IPC contact frame (closest-point weights, normals & normal forces) for friction.
+
+    Constructed at previous quasi-static step ``q_prev`` via ``build_ipc_friction_state``
+    following Li et al. (2020, Sec. 6, *Incremental Potential Contact*). Registered as a JAX
+    pytree so continuation loops reuse a single compiled KKT solver with zero re-JIT overhead.
+    """
+
+    q_prev: jnp.ndarray
+    vf_pairs: jnp.ndarray  # (K_vf, 4)
+    vf_weights: jnp.ndarray  # (K_vf, 3) barycentric weights on triangle (t0, t1, t2)
+    vf_normals: jnp.ndarray  # (K_vf, 3) unit contact normal (p - x_f) / ||p - x_f||
+    vf_lambda: jnp.ndarray  # (K_vf,) nonnegative normal contact force -db/dd
+    ee_pairs: jnp.ndarray  # (K_ee, 4)
+    ee_st: jnp.ndarray  # (K_ee, 2) segment parameters (s, t) in [0, 1]^2
+    ee_normals: jnp.ndarray  # (K_ee, 3) unit contact normal (x_a - x_b) / ||x_a - x_b||
+    ee_lambda: jnp.ndarray  # (K_ee,) nonnegative mollified normal force -e_m * db/dd
+
+    def tree_flatten(self):
+        return (
+            self.q_prev,
+            self.vf_pairs,
+            self.vf_weights,
+            self.vf_normals,
+            self.vf_lambda,
+            self.ee_pairs,
+            self.ee_st,
+            self.ee_normals,
+            self.ee_lambda,
+        ), None
+
+    @classmethod
+    def tree_unflatten(cls, _aux, children):
+        return cls(*children)
+
+
+def _ipc_barrier_normal_force(d: jnp.ndarray, d_hat: float, kappa: float) -> jnp.ndarray:
+    """Exact nonnegative normal contact force ``lambda = -db/dd`` for the C2 IPC log-barrier."""
+    active = d < d_hat
+    safe_d = jnp.where(active, jnp.maximum(d, 1e-12), d_hat)
+    # b(d) = -kappa (d - d_hat)^2 ln(d / d_hat)
+    # -b'(d) = kappa * (d - d_hat) * (2 ln(d / d_hat) + (d - d_hat) / d)  >= 0 for 0 < d < d_hat
+    force = kappa * (safe_d - d_hat) * (2.0 * jnp.log(safe_d / d_hat) + (safe_d - d_hat) / safe_d)
+    return jnp.where(active, jnp.maximum(force, 0.0), 0.0)
+
+
+def build_ipc_friction_state(
+    q_prev: jnp.ndarray,
+    contact_pairs: ContactPairs,
+    thickness: float = 0.05,
+    kappa: float = 10.0,
+    fixed_shape: bool = False,
+) -> FrictionContactState:
+    """Build lagged active VF/EE contact frames & normal forces at ``q_prev`` for IPC friction.
+
+    Uses the exact Envelope Theorem on ``point_triangle_distance_sq`` and
+    ``edge_edge_distance_sq`` so closest-point barycentric/segment coordinates and unit
+    normals are exact across all 7 VF and 9 EE Voronoi regions without duplicating branching.
+    Set ``fixed_shape=True`` to retain all pairs (with ``lambda = 0`` for inactive pairs) so
+    multi-step continuation loops compile JAX kernels once with static array shapes.
+    """
+    q = jnp.asarray(q_prev, dtype=jnp.float64).reshape((-1, 3))
+
+    # --- VF pairs ---
+    vf_all = jnp.asarray(contact_pairs.vf_pairs, dtype=jnp.int32)
+    if vf_all.shape[0] > 0:
+        d_vf = _safe_sqrt(
+            point_triangle_distance_sq(q[vf_all[:, 0]], q[vf_all[:, 1]], q[vf_all[:, 2]], q[vf_all[:, 3]])
+        )
+        lam_vf_all = _ipc_barrier_normal_force(d_vf, d_hat=thickness, kappa=kappa)
+        if fixed_shape:
+            vf_act = vf_all
+            lam_vf = lam_vf_all
+        else:
+            mask_vf = np.asarray(lam_vf_all > 0.0)
+            vf_act = vf_all[mask_vf]
+            lam_vf = lam_vf_all[mask_vf]
+    else:
+        vf_act = jnp.zeros((0, 4), dtype=jnp.int32)
+        lam_vf = jnp.zeros((0,), dtype=q.dtype)
+
+    if vf_act.shape[0] > 0:
+        grad_vf = jax.vmap(jax.grad(point_triangle_distance_sq, argnums=(0, 1, 2, 3)))
+        gp, gt0, gt1, gt2 = grad_vf(q[vf_act[:, 0]], q[vf_act[:, 1]], q[vf_act[:, 2]], q[vf_act[:, 3]])
+        gp_sq = jnp.maximum(jnp.sum(gp * gp, axis=-1), 1e-30)
+        vf_normals = gp / jnp.sqrt(gp_sq)[:, None]
+        w0 = jnp.clip(-jnp.sum(gt0 * gp, axis=-1) / gp_sq, 0.0, 1.0)
+        w1 = jnp.clip(-jnp.sum(gt1 * gp, axis=-1) / gp_sq, 0.0, 1.0)
+        w2 = jnp.clip(-jnp.sum(gt2 * gp, axis=-1) / gp_sq, 0.0, 1.0)
+        w_sum = jnp.maximum(w0 + w1 + w2, 1e-30)
+        vf_weights = jnp.stack([w0 / w_sum, w1 / w_sum, w2 / w_sum], axis=-1)
+    else:
+        vf_weights = jnp.zeros((0, 3), dtype=q.dtype)
+        vf_normals = jnp.zeros((0, 3), dtype=q.dtype)
+
+    # --- EE pairs ---
+    ee_all = jnp.asarray(contact_pairs.ee_pairs, dtype=jnp.int32)
+    eps_all = jnp.asarray(contact_pairs.ee_mollifier_eps, dtype=q.dtype)
+    if ee_all.shape[0] > 0:
+        ea0, ea1 = q[ee_all[:, 0]], q[ee_all[:, 1]]
+        eb0, eb1 = q[ee_all[:, 2]], q[ee_all[:, 3]]
+        d_ee = _safe_sqrt(edge_edge_distance_sq(ea0, ea1, eb0, eb1))
+        cross = jnp.cross(ea1 - ea0, eb1 - eb0)
+        moll = edge_edge_mollifier(jnp.sum(cross * cross, axis=-1), eps_all)
+        lam_ee_all = moll * _ipc_barrier_normal_force(d_ee, d_hat=thickness, kappa=kappa)
+        if fixed_shape:
+            ee_act = ee_all
+            lam_ee = lam_ee_all
+        else:
+            mask_ee = np.asarray(lam_ee_all > 0.0)
+            ee_act = ee_all[mask_ee]
+            lam_ee = lam_ee_all[mask_ee]
+    else:
+        ee_act = jnp.zeros((0, 4), dtype=jnp.int32)
+        lam_ee = jnp.zeros((0,), dtype=q.dtype)
+
+    if ee_act.shape[0] > 0:
+        grad_ee = jax.vmap(jax.grad(edge_edge_distance_sq, argnums=(0, 1, 2, 3)))
+        ga0, ga1, gb0, gb1 = grad_ee(q[ee_act[:, 0]], q[ee_act[:, 1]], q[ee_act[:, 2]], q[ee_act[:, 3]])
+        ga = ga0 + ga1  # = 2 * (x_a - x_b)
+        ga_sq = jnp.maximum(jnp.sum(ga * ga, axis=-1), 1e-30)
+        ee_normals = ga / jnp.sqrt(ga_sq)[:, None]
+        s_val = jnp.clip(jnp.sum(ga1 * ga, axis=-1) / ga_sq, 0.0, 1.0)
+        t_val = jnp.clip(-jnp.sum(gb1 * ga, axis=-1) / ga_sq, 0.0, 1.0)
+        ee_st = jnp.stack([s_val, t_val], axis=-1)
+    else:
+        ee_st = jnp.zeros((0, 2), dtype=q.dtype)
+        ee_normals = jnp.zeros((0, 3), dtype=q.dtype)
+
+    return FrictionContactState(
+        q_prev=q,
+        vf_pairs=vf_act,
+        vf_weights=vf_weights,
+        vf_normals=vf_normals,
+        vf_lambda=lam_vf,
+        ee_pairs=ee_act,
+        ee_st=ee_st,
+        ee_normals=ee_normals,
+        ee_lambda=lam_ee,
+    )
+
+
+def ipc_friction_mollifier(u: jnp.ndarray, eps_v: float = 1e-3) -> jnp.ndarray:
+    """Smooth IPC friction dissipation kernel ``f0(||u||; eps_v)`` (Li et al. 2020, Eq. 19).
+
+    Strictly ``C^2`` across ``||u|| = eps_v``, ``C^1`` with finite SPD Hessian ``(2/eps_v) I``
+    at ``u = 0`` (sticking regime), and exact Coulomb slip norm ``||u|| - eps_v/3`` for
+    ``||u|| >= eps_v`` (sliding regime), guarded against ``0/0`` reverse-mode NaNs.
+    """
+    u_sq = jnp.sum(u * u, axis=-1)
+    slip = u_sq >= (eps_v * eps_v)
+    # Stick branch: y^2 / eps_v - y^3 / (3 eps_v^2) with smooth guarded y^3 = (u_sq + 1e-36)^(3/2)
+    safe_u_sq_stick = jnp.where(slip, eps_v * eps_v, u_sq)
+    y_stick_3 = (safe_u_sq_stick + 1e-36) ** 1.5
+    f_stick = safe_u_sq_stick / eps_v - y_stick_3 / (3.0 * eps_v * eps_v)
+    # Slip branch: sqrt(u_sq) - eps_v / 3 (safe because u_sq >= eps_v^2 > 0)
+    safe_u_sq_slip = jnp.where(slip, u_sq, eps_v * eps_v)
+    f_slip = jnp.sqrt(safe_u_sq_slip) - (eps_v / 3.0)
+    return jnp.where(slip, f_slip, f_stick)
+
+
+def ipc_friction_potential(
+    q: jnp.ndarray,
+    friction_state: FrictionContactState,
+    mu: float = 0.35,
+    eps_v: float = 1e-3,
+) -> jnp.ndarray:
+    """Smooth incremental IPC dry Coulomb friction dissipation potential ``D_fric(q)``.
+
+    Its negative gradient gives lagged tangential friction forces opposing relative slip
+    with magnitude smoothly saturating at exact Coulomb limit ``mu * lambda_k``.
+    """
+    if mu <= 0.0:
+        return jnp.array(0.0, dtype=q.dtype)
+    q3 = q.reshape((-1, 3))
+    dq = q3 - friction_state.q_prev
+    total = jnp.array(0.0, dtype=q.dtype)
+
+    if friction_state.vf_pairs.shape[0] > 0:
+        vf = friction_state.vf_pairs
+        w = friction_state.vf_weights
+        n = friction_state.vf_normals
+        rel_vf = dq[vf[:, 0]] - (
+            w[:, 0:1] * dq[vf[:, 1]] + w[:, 1:2] * dq[vf[:, 2]] + w[:, 2:3] * dq[vf[:, 3]]
+        )
+        u_tan = rel_vf - jnp.sum(rel_vf * n, axis=-1, keepdims=True) * n
+        total = total + mu * jnp.sum(friction_state.vf_lambda * ipc_friction_mollifier(u_tan, eps_v=eps_v))
+
+    if friction_state.ee_pairs.shape[0] > 0:
+        ee = friction_state.ee_pairs
+        s = friction_state.ee_st[:, 0:1]
+        t = friction_state.ee_st[:, 1:2]
+        n = friction_state.ee_normals
+        rel_ee = ((1.0 - s) * dq[ee[:, 0]] + s * dq[ee[:, 1]]) - (
+            (1.0 - t) * dq[ee[:, 2]] + t * dq[ee[:, 3]]
+        )
+        u_tan = rel_ee - jnp.sum(rel_ee * n, axis=-1, keepdims=True) * n
+        total = total + mu * jnp.sum(friction_state.ee_lambda * ipc_friction_mollifier(u_tan, eps_v=eps_v))
+
+    return total

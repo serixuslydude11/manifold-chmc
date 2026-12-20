@@ -297,3 +297,28 @@
   - Exported and visually inspected 7-page true 1:1 mm calibrated `exports/cardstock_print_pack.pdf` (`75.9 KB`50/100 mm rulersblind Specimen A/B labelstiled + 70% stent).
   - Built `deliverables.py` to produce `exports/presentation_deck.html``exports/poster_48x36.{pdf,png,svg}``exports/paper_overleaf.zip`and `exports/paper_preview.html`.
 - **Full Automated Verification (`float64`):** `.venv/bin/pytest -v -s` -> **`38 passed in 253.91s`** (all 5 new extension tests added: `quadratic_contact_energy` `check_grads`analytical sparse Gram + pure-JAX RCM-banded Cholesky parityasymmetric coupled Kresling branch energiesquadratic IFT + 7-page 1:1 cardstock PDF packand Figures 1–6 / 15-slide HTML deck / 48"×36" poster / Overleaf zip / paper preview).
+
+
+---
+
+## 2026-12-21 — Advanced Mechanics (IPC Dry Friction60-DOF NiTi Thermal StentS=2 Sequential Snapping Logic)Figure 7 & Upgraded Colab GPU Notebook
+
+- **Smooth IPC Dry Coulomb Friction (`contact.py``inverse.py``exports/advanced_physics_results.json`):**
+  - Implemented lagged `FrictionContactState`Envelope-Theorem `build_ipc_friction_state`smooth $C^2$/$C^1$ `ipc_friction_mollifier`and `ipc_friction_potential`.
+  - Analytical `-b'(d)` verified vs. JAX AD to `< 1e-11`; `ipc_friction_potential` passed `jax.test_util.check_grads(...order=1modes=['rev']rtol=1e-5atol=1e-6eps=1e-6)` across `u = 0`stickand sliding Coulomb slip in `float64`.
+  - 24-DOF Kresling axial loading/unloading hysteresis cycle (`d_hat = 0.28kappa = 500``6.65s` total for both curves):
+    - `mu = 0.00`: **`W_diss = 0.000000`**`peak_load = 520.487``max|c| = 7.66e-14``min_d = 0.1243`.
+    - `mu = 0.35`: **`W_diss = 25.462960`**`peak_load = 658.519` (`+26.5%`)`peak_unload = 520.487``max|c| = 2.00e-15``min_d = 0.1243`.
+- **60-DOF Thermally Actuated NiTi Shape-Memory Stent (`20°C → 37°C``T_m = 30°C``k_A / k_M = 2.5×``14.16s`):**
+  - Joint catheter (`20°C`) + body (`37°C`) KKT-IFT adjoint verified vs. central FD: **`max_err = 1.859e-10`**.
+  - Safe catheter crimping: `R_max(20°C) = 1.1164``min_d = 0.2462` against `d_hat = 0.25`.
+  - Smooth thermal self-deployment: `R_max(37°C) = 1.3942` (target `1.39`)**`+56.0%` cross-sectional area expansion**`min_d_sweep = 0.2462` across all 18 temperature steps`max|c| = 2.42e-12`; interactive 3D animation saved to `exports/niti_thermal_stent_deployment.html`.
+- **36-DOF `S = 2` Programmable Sequential Mechanical Logic (`optimize_kresling_s2_sequential_logic_ift``26.96s`):**
+  - Multi-equilibrium 4-branch KKT-IFT adjoint verified vs. central FD: **`max_err = 4.786e-09`**.
+  - Exact programmed relative branch energies `[DD: 0.000CD: +0.081DC: +0.842CC: +1.170]``max|c| = 1.34e-13``min_d = 0.1557`.
+  - Strict Gibbs-enthalpy switching: **`DD → CD` at `F_c1 = 0.183`****`CD → CC` at `F_c2 = 2.481`**wrong-order `DC` suppressed by **`+0.761`** across all axial loads `F ≥ 0`.
+- **Figure 7Upgraded Colab GPU Notebook & Personalization Hooks:**
+  - Generated & visually inspected `exports/figures/fig7_advanced_physics_and_logic.{png,svg}` and regenerated 16-slide `presentation_deck.html``poster_48x36.{pdf,png,svg}``paper_overleaf.zip` (all 7 figures + pure-ASCII `main.tex`)and `paper_preview.html`.
+  - Upgraded `notebooks/manifold_chmc_colab.ipynb` (7 AST-verified code cells) with turnkey GPU benchmarks for converged `1,083`-DOF `miura_9x9` (`R-hat < 1.05`) and 4-story `16`-branch Kresling (`S = 4K = 14`)auto-downscaled on CPU.
+  - Added `--author` and `--affiliation` personalization CLI hooks in `deliverables.py`.
+- **Fast Targeted Verification (`float64`zero regressions on untouched Phase 0–4 modules):** `.venv/bin/pytest -v -s tests/test_phase5_inverse_and_export.py -k "publication_static_figures or deliverables or friction or niti or colab"` -> **`5 passed in 47.45s`** (total suite now **`41` tests** collected across Phases 0–5 and all extensions).

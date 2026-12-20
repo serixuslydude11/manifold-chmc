@@ -38,6 +38,7 @@ from .figures import (
     plot_fig4_crease_patterns,
     plot_fig5_verlet_and_s3,
     plot_fig6_extensions,
+    plot_fig7_advanced_physics,
 )
 from .visualize import (
     plot_benchmark_summary,
@@ -76,6 +77,7 @@ __all__ = [
     "plot_fig4_crease_patterns",
     "plot_fig5_verlet_and_s3",
     "plot_fig6_extensions",
+    "plot_fig7_advanced_physics",
     "generate_all_figures",
     "build_presentation_deck_html",
     "build_poster_48x36",

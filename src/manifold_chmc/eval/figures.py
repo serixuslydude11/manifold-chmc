@@ -879,6 +879,124 @@ def plot_fig6_extensions(
     return _save_fig(fig, Path(out_dir) / "fig6_extensions_validation")
 
 
+def plot_fig7_advanced_physics(
+    adv_json: str | Path,
+    out_dir: str | Path,
+) -> Tuple[Path, Path]:
+    """Figure 7: (A) IPC Dry Friction Hysteresis; (B) 60-DOF NiTi Thermal Stent; (C) S=2 Sequential Logic."""
+    _apply_pub_style()
+    adv = json.loads(Path(adv_json).read_text(encoding="utf-8"))
+    fr0 = adv["friction_hysteresis"]["mu_0"]
+    fr1 = adv["friction_hysteresis"]["mu_035"]
+    niti = adv["niti_thermal_stent"]
+    s2 = adv["s2_sequential_logic"]
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15.6, 4.6))
+
+    # Panel A: Smooth IPC Dry Coulomb Friction Hysteresis Loop (24-DOF Kresling)
+    h_l = np.asarray(fr0["heights_load"])
+    f0_l = np.asarray(fr0["forces_load"])
+    f1_l = np.asarray(fr1["forces_load"])
+    h_u = np.asarray(fr1["heights_unload"])
+    f1_u = np.asarray(fr1["forces_unload"])
+
+    ax1.plot(h_l, f0_l, "--", color=C_GRAY, lw=1.8, label=rf"Frictionless ($\mu=0$, $W_{{\mathrm{{diss}}}}={fr0['dissipated_energy']:.2f}$)")
+    ax1.plot(h_l, f1_l, "-", color=C_VERMILION, lw=2.2, label=r"Dry friction loading ($\mu=0.35$, compress)")
+    ax1.plot(h_u, f1_u, "-", color=C_BLUE, lw=2.2, label=r"Dry friction unloading ($\mu=0.35$, release)")
+    ax1.fill_between(h_u, f1_u, f1_l[::-1], color=C_ORANGE, alpha=0.22, label=rf"Dissipated energy $W_{{\mathrm{{diss}}}}={fr1['dissipated_energy']:.1f}$")
+    ax1.invert_xaxis()
+    ax1.set_xlabel(r"Axial Height $h$ (compressing $\longrightarrow$)")
+    ax1.set_ylabel(r"Plate Compressive Force $F_z = \lambda_{\mathrm{plate}}$")
+    ax1.set_title("(A) Smooth IPC Dry Friction Hysteresis (24 DOFs)")
+    ax1.annotate(
+        f"Active panel slip:\n+{(fr1['peak_force_load']/fr0['peak_force_load']-1)*100:.0f}% peak load,\n"
+        f"|c|={fr1['max_constraint_residual']:.1e}, d_min={min(fr1['min_d_load']):.3f}",
+        xy=(h_l[-3], f1_l[-3]),
+        xytext=(1.42, 410.0),
+        fontsize=7.0,
+        color=C_DARK,
+        arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF5EE", "ec": C_VERMILION, "alpha": 0.95},
+    )
+    ax1.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.7)
+
+    # Panel B: 60-DOF Thermally Actuated NiTi Shape-Memory Stent (20 C -> 37 C)
+    temps = np.asarray(niti["temps_c"])
+    r_max = np.asarray(niti["r_max_sweep"])
+    r_in = np.asarray(niti["r_in_sweep"])
+    d_min = np.asarray(niti["min_d_sweep_curve"])
+
+    l1, = ax2.plot(temps, r_max, "o-", color=C_BLUE, lw=2.2, ms=4.5, label=r"Outer radius $R_{\max}(T)$")
+    l2, = ax2.plot(temps, r_in, "s--", color=C_SKY, lw=1.8, ms=4.0, label=r"Inner lumen $R_{\mathrm{in}}(T)$")
+    l3 = ax2.axhline(niti["r_target_body"], color=C_GREEN, ls=":", lw=1.6, label=rf"Body target $R^*={niti['r_target_body']:.2f}$")
+    ax2.axvline(niti["t_mid_c"], color=C_GRAY, ls="--", lw=1.0, alpha=0.7)
+    ax2.text(niti["t_mid_c"] + 0.3, 0.25, r"$T_m=30^\circ$C", fontsize=7.0, color=C_GRAY)
+    ax2.set_xlabel(r"Temperature $T$ ($^\circ$C) — Catheter ($20^\circ$C) $\to$ Body ($37^\circ$C)")
+    ax2.set_ylabel("Stent Radius (outer & inner lumen)", color=C_BLUE)
+    ax2.tick_params(axis="y", labelcolor=C_BLUE)
+    ax2.set_ylim(0.05, 1.62)
+    ax2.set_title("(B) 60-DOF NiTi Thermal Stent Deployment (IFT)")
+
+    ax2_r = ax2.twinx()
+    ax2_r.spines["top"].set_visible(False)
+    ax2_r.grid(False)
+    l4, = ax2_r.plot(temps, d_min, "^:", color=C_VERMILION, lw=1.7, ms=4.0, label=r"Min clearance $d_{\min}(T)$")
+    ax2_r.set_ylabel(r"Min Panel Clearance $d_{\min}$", color=C_VERMILION)
+    ax2_r.tick_params(axis="y", labelcolor=C_VERMILION)
+    ax2_r.set_ylim(0.10, 0.78)
+    ax2.annotate(
+        f"Self-deploy +{niti['area_expansion_pct']:.1f}% area\n"
+        f"IFT err = {niti['ift_vs_fd_max_err']:.1e}\n"
+        f"d_min ≥ {niti['min_d_sweep']:.3f} (0 hits)",
+        xy=(37.0, r_max[-1]),
+        xytext=(21.0, 0.68),
+        fontsize=7.0,
+        color=C_DARK,
+        arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.95},
+    )
+    ax2.legend(handles=[l1, l2, l3, l4], loc="upper left", frameon=True, framealpha=0.94, fontsize=6.5)
+
+    # Panel C: S=2 Programmable Sequential Mechanical Logic (Gibbs Enthalpy G(F) = U + F*h)
+    f_grid = np.linspace(0.0, 3.6, 200)
+    u_opt = np.asarray(s2["energies_opt"])
+    h_opt = np.asarray(s2["heights_opt"])
+    # Shift enthalpy relative to DD(F) so lowest curve is clearly the thermodynamic ground state!
+    g_dd = u_opt[0] + f_grid * h_opt[0]
+    styles = [
+        ("DD (00)", C_BLUE, "-", 2.3),
+        ("DC (01, suppressed)", C_VERMILION, "--", 1.9),
+        ("CD (10, programmed 1st)", C_GREEN, "-", 2.3),
+        ("CC (11, programmed 2nd)", C_PURPLE, "-", 2.3),
+    ]
+    for idx, (lbl, col, ls, lw) in enumerate(styles):
+        g_rel = (u_opt[idx] + f_grid * h_opt[idx]) - g_dd
+        ax3.plot(f_grid, g_rel, ls=ls, color=col, lw=lw, label=lbl)
+
+    fc1, fc2 = s2["f_crit_dd_to_cd"], s2["f_crit_cd_to_cc"]
+    ax3.axvline(fc1, color=C_GREEN, ls=":", lw=1.3)
+    ax3.axvline(fc2, color=C_PURPLE, ls=":", lw=1.3)
+    ax3.text(fc1 + 0.06, 0.16, rf"$F_{{c1}}={fc1:.2f}$" + "\nDD→CD", fontsize=7.0, color=C_GREEN, fontweight="bold")
+    ax3.text(fc2 + 0.06, 0.92, rf"$F_{{c2}}={fc2:.2f}$" + "\nCD→CC", fontsize=7.0, color=C_PURPLE, fontweight="bold")
+    ax3.annotate(
+        f"Wrong-order DC suppressed\nby ΔU = +{s2['selectivity_gap_dc_minus_cd']:.2f} ∀ F ≥ 0\n"
+        f"(IFT err = {s2['ift_vs_fd_max_err']:.1e})",
+        xy=(1.5, (u_opt[1] - u_opt[0]) + 1.5 * (h_opt[1] - h_opt[0])),
+        xytext=(0.15, -1.05),
+        fontsize=6.9,
+        color=C_VERMILION,
+        arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.95},
+    )
+    ax3.set_xlabel(r"Axial Compressive Force $F$ (Gibbs Enthalpy $G_k(F) - G_{\mathrm{DD}}(F)$)")
+    ax3.set_ylabel(r"Relative Enthalpy $G_k(F) - G_{\mathrm{DD}}(F)$ (lower wins)")
+    ax3.set_title("(C) S=2 Programmable Sequential Snapping Logic")
+    ax3.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.5)
+
+    fig.tight_layout(w_pad=2.1)
+    return _save_fig(fig, Path(out_dir) / "fig7_advanced_physics_and_logic")
+
+
 def generate_all_figures(
     phase4_json: str | Path = "docs/phase4_benchmarks.json",
     penalty_json: str | Path = "docs/penalty_sweep.json",
@@ -888,6 +1006,7 @@ def generate_all_figures(
     s3_json: str | Path = "docs/kresling_s3_branches.json",
     asym_json: str | Path = "docs/asymmetric_kresling.json",
     contact_json: str | Path = "exports/contact_baseline_comparison.json",
+    adv_json: str | Path = "exports/advanced_physics_results.json",
     out_dir: str | Path = "exports/figures",
 ) -> Dict[str, Tuple[Path, Path]]:
     """Generate all publication-grade static figures (.png 300 DPI + vector .svg)."""
@@ -907,6 +1026,8 @@ def generate_all_figures(
         figs["fig6_extensions_validation"] = plot_fig6_extensions(
             asym_json, contact_json, verlet_json, out
         )
+    if Path(adv_json).exists():
+        figs["fig7_advanced_physics_and_logic"] = plot_fig7_advanced_physics(adv_json, out)
     return figs
 
 

@@ -30,9 +30,11 @@ from manifold_chmc.physics import (
     ContactPairs,
     bar_energy,
     build_contact_pairs,
+    build_ipc_friction_state,
     dihedral_angles,
     hinge_energy,
     ipc_contact_energy,
+    ipc_friction_potential,
     min_panel_distance,
     quadratic_contact_energy,
 )
@@ -203,7 +205,7 @@ def solve_constrained_equilibrium(
     and exact L1 merit-function backtracking line search.
     """
     q = jnp.asarray(q_init, dtype=jnp.float64)
-    th = jnp.asarray(theta, dtype=jnp.float64)
+    th = theta if isinstance(theta, tuple) else jnp.asarray(theta, dtype=jnp.float64)
     d = int(q.shape[0])
 
     u_jit, vg_u, jac_c, hess_l = _get_kkt_fns(potential_fn, constraint_fn)
@@ -1714,6 +1716,574 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
     }
     (out / "phase5_results.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
+
+
+@dataclass(frozen=True)
+class FrictionHysteresisResult:
+    """Quasi-static axial loading/unloading hysteresis loop with smooth IPC dry friction."""
+
+    mu: float
+    thickness: float
+    kappa: float
+    eps_v: float
+    heights_load: np.ndarray
+    forces_load: np.ndarray
+    min_d_load: np.ndarray
+    heights_unload: np.ndarray
+    forces_unload: np.ndarray
+    min_d_unload: np.ndarray
+    dissipated_energy: float
+    max_constraint_residual: float
+    peak_force_load: float
+    peak_force_unload: float
+
+
+def run_kresling_friction_hysteresis(
+    mu: float = 0.35,
+    thickness: float = 0.28,
+    kappa: float = 500.0,
+    eps_v: float = 2e-3,
+    n_half_steps: int = 22,
+    h_min: float = 1.05,
+    n_sides: int = 4,
+    radius: float = 1.0,
+    h_dep: float = 1.55,
+    tw_dep: float = 20.0,
+    k_diag: float = 1500.0,
+    k_chord: float = 200.0,
+    k_hinge: float = 0.5,
+) -> FrictionHysteresisResult:
+    """Simulate quasi-static displacement-controlled compression & unloading with IPC dry friction.
+
+    Enforces exact holonomic bar inextensibility plus an exact loading-plate height constraint
+    ``mean(z_top) - h_target = 0`` inside the KKT Newton solver. The plate Lagrange multiplier
+    ``lambda_plate`` gives the exact downward compressive reaction force ``F_comp(h) = -dU/dh``.
+    """
+    m_dep = make_kresling_cell(n_sides=n_sides, radius=radius, height=h_dep, twist_deg=tw_dep)
+    h_col_ref, tw_col_ref = kresling_dual_state(n_sides, radius, h_dep, tw_dep)
+    m_col = make_kresling_cell(n_sides=n_sides, radius=radius, height=h_col_ref, twist_deg=tw_col_ref)
+    n_verts = int(m_dep.vertices.shape[0])
+    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
+
+    bot_ref = jnp.asarray(m_dep.vertices[:n_sides], dtype=jnp.float64)
+    top_bars = jnp.asarray([[n_sides + i, n_sides + (i + 1) % n_sides] for i in range(n_sides)], dtype=jnp.int32)
+    top_l0 = jnp.linalg.norm(
+        jnp.asarray(m_dep.vertices)[top_bars[:, 1]] - jnp.asarray(m_dep.vertices)[top_bars[:, 0]], axis=-1
+    )
+    vert_bars = jnp.asarray([[i, n_sides + i] for i in range(n_sides)], dtype=jnp.int32)
+    vert_l0 = jnp.linalg.norm(
+        jnp.asarray(m_dep.vertices)[vert_bars[:, 1]] - jnp.asarray(m_dep.vertices)[vert_bars[:, 0]], axis=-1
+    )
+    diag_bars = jnp.asarray([[i, n_sides + (i + 1) % n_sides] for i in range(n_sides)], dtype=jnp.int32)
+    diag_l0 = jnp.linalg.norm(
+        jnp.asarray(m_dep.vertices)[diag_bars[:, 1]] - jnp.asarray(m_dep.vertices)[diag_bars[:, 0]], axis=-1
+    )
+    chords = jnp.asarray([[n_sides + i, n_sides + (i + 2) % n_sides] for i in range(n_sides // 2)], dtype=jnp.int32)
+    chord_l0 = jnp.linalg.norm(
+        jnp.asarray(m_dep.vertices)[chords[:, 1]] - jnp.asarray(m_dep.vertices)[chords[:, 0]], axis=-1
+    )
+
+    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
+    k_diag_j = jnp.full((n_sides,), k_diag, dtype=jnp.float64)
+    k_chord_j = jnp.full((len(chords),), k_chord, dtype=jnp.float64)
+    k_hinge_j = jnp.full((len(m_dep.hinges),), k_hinge, dtype=jnp.float64)
+    phi_dep = dihedral_angles(jnp.asarray(m_dep.vertices, dtype=jnp.float64), hinges_j)
+    phi_col = dihedral_angles(jnp.asarray(m_col.vertices, dtype=jnp.float64), hinges_j)
+    phi_mid = jnp.arctan2(jnp.sin(phi_dep) + jnp.sin(phi_col), jnp.cos(phi_dep) + jnp.cos(phi_col))
+
+    def c_plate(q_flat: jnp.ndarray, params: Tuple) -> jnp.ndarray:
+        h_arr = params[0]
+        q = q_flat.reshape((n_verts, 3))
+        pin = (q[:n_sides] - bot_ref).reshape(-1)
+        d_top = q[top_bars[:, 1]] - q[top_bars[:, 0]]
+        c_top = 0.5 * (jnp.sum(d_top * d_top, axis=-1) - top_l0 * top_l0)
+        d_vert = q[vert_bars[:, 1]] - q[vert_bars[:, 0]]
+        c_vert = 0.5 * (jnp.sum(d_vert * d_vert, axis=-1) - vert_l0 * vert_l0)
+        c_h = jnp.array([jnp.mean(q[n_sides:, 2]) - h_arr[0]], dtype=jnp.float64)
+        return jnp.concatenate([pin, c_top, c_vert, c_h], axis=0)
+
+    def u_step_single(q_flat: jnp.ndarray, params: Tuple) -> jnp.ndarray:
+        _, fstate = params
+        q = q_flat.reshape((n_verts, 3))
+        u = (
+            bar_energy(q, diag_bars, diag_l0, k_diag_j)
+            + bar_energy(q, chords, chord_l0, k_chord_j)
+            + hinge_energy(q, hinges_j, phi_mid, k_hinge_j)
+            + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
+        )
+        if mu > 0.0:
+            u = u + ipc_friction_potential(q, fstate, mu=mu, eps_v=eps_v)
+        return u
+
+    build_fstate_jit = jax.jit(
+        lambda q_p: build_ipc_friction_state(q_p, pairs, thickness=thickness, kappa=kappa, fixed_shape=True)
+    )
+    h_grid_load = np.linspace(h_dep, h_min, n_half_steps + 1)
+    h_grid_unload = h_grid_load[::-1]
+
+    q_cur = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
+    dummy_fstate = build_fstate_jit(q_cur)
+    max_c_res = 0.0
+
+    def _step_to(q_prev: jnp.ndarray, h_target: float) -> Tuple[jnp.ndarray, float, float]:
+        nonlocal max_c_res
+        h_arr = jnp.array([h_target], dtype=jnp.float64)
+        fs = build_fstate_jit(q_prev) if mu > 0.0 else dummy_fstate
+        eq = solve_constrained_equilibrium(q_prev, (h_arr, fs), u_step_single, c_plate, max_iters=40, tol=1e-10)
+        max_c_res = max(max_c_res, eq.constraint_residual)
+        # KKT convention: grad_q U + J^T lam = 0, c_plate = mean(z_top) - h_target -> F_comp = -dU/dh = +lam[-1]
+        f_comp = float(eq.lam_star[-1])
+        d_min = float(min_panel_distance(eq.q_star.reshape((n_verts, 3)), pairs))
+        return eq.q_star, f_comp, d_min
+
+    f_load, d_load = [], []
+    for h_t in h_grid_load:
+        q_cur, fc, dm = _step_to(q_cur, float(h_t))
+        f_load.append(fc)
+        d_load.append(dm)
+
+    f_unload, d_unload = [], []
+    for h_t in h_grid_unload:
+        q_cur, fc, dm = _step_to(q_cur, float(h_t))
+        f_unload.append(fc)
+        d_unload.append(dm)
+
+    f_load_arr = np.asarray(f_load, dtype=np.float64)
+    f_unload_arr = np.asarray(f_unload, dtype=np.float64)
+    # Closed-loop frictional dissipation W_diss = int_{h_min}^{h_dep} (F_load(h) - F_unload(h)) dh
+    w_diss = float(np.trapezoid(f_load_arr[::-1] - f_unload_arr, h_grid_unload))
+
+    return FrictionHysteresisResult(
+        mu=float(mu),
+        thickness=float(thickness),
+        kappa=float(kappa),
+        eps_v=float(eps_v),
+        heights_load=h_grid_load,
+        forces_load=f_load_arr,
+        min_d_load=np.asarray(d_load, dtype=np.float64),
+        heights_unload=h_grid_unload,
+        forces_unload=f_unload_arr,
+        min_d_unload=np.asarray(d_unload, dtype=np.float64),
+        dissipated_energy=w_diss,
+        max_constraint_residual=max_c_res,
+        peak_force_load=float(np.max(f_load_arr)),
+        peak_force_unload=float(np.max(f_unload_arr)),
+    )
+
+
+@dataclass(frozen=True)
+class NiTiThermalStentResult:
+    """Thermally actuated 60-DOF NiTi (Nitinol) waterbomb stent IFT inverse design."""
+
+    thickness: float
+    kappa: float
+    t_catheter_c: float
+    t_body_c: float
+    t_mid_c: float
+    r_target_body: float
+    theta_opt: np.ndarray
+    ift_vs_fd_max_err: float
+    r_max_catheter: float
+    r_max_body: float
+    r_in_catheter: float
+    r_in_body: float
+    area_expansion_pct: float
+    min_d_catheter: float
+    min_d_body: float
+    min_d_sweep: float
+    max_constraint_residual: float
+    temps_c: np.ndarray
+    r_max_sweep: np.ndarray
+    r_in_sweep: np.ndarray
+    min_d_sweep_curve: np.ndarray
+    q_sweep: np.ndarray  # (n_temps, 20, 3)
+
+
+def optimize_niti_thermal_stent_ift(
+    thickness: float = 0.25,
+    kappa: float = 500.0,
+    n_circ: int = 4,
+    t_catheter_c: float = 20.0,
+    t_body_c: float = 37.0,
+    t_mid_c: float = 30.0,
+    delta_t_c: float = 2.5,
+    k_martensite: float = 1.0,
+    k_austenite: float = 2.5,
+    r_target_body: float = 1.39,
+    n_opt_steps: int = 20,
+    learning_rate: float = 0.08,
+    verify_ift_fd: bool = True,
+    verbose: bool = True,
+) -> NiTiThermalStentResult:
+    """Differentiable KKT-IFT inverse design of a thermally self-deploying 60-DOF NiTi stent.
+
+    Couples martensite-to-austenite transformation ``alpha(T) = sigmoid((T - T_mid) / dT)``
+    to both hinge rest angles ``phi_0(T; theta)`` and austenite stiffening ``k_h(T)`` under
+    exact rigid-bar + Eckart gauge holonomic constraints (50 constraints) and C^2 IPC contact.
+    Jointly optimizes catheter-temp crimping (20 C) and body-temp target deployment (37 C).
+    """
+    from manifold_chmc.geometry import make_cylindrical_stent
+
+    m_ref = make_cylindrical_stent(n_circ=n_circ, n_axial=1, deployment_angle_deg=35.0, branch="waterbomb")
+    n_verts = int(m_ref.vertices.shape[0])
+    q_ref = jnp.asarray(m_ref.vertices, dtype=jnp.float64)
+    com_ref = jnp.mean(q_ref, axis=0)
+    bars_j = jnp.asarray(m_ref.bars, dtype=jnp.int32)
+    l0_j = jnp.asarray(m_ref.bar_rest_lengths, dtype=jnp.float64)
+    hinges_j = jnp.asarray(m_ref.hinges, dtype=jnp.int32)
+    phi_ref = dihedral_angles(q_ref, hinges_j)
+    pairs = build_contact_pairs(m_ref, mollifier_factor=1e-3)
+
+    edge_lens = np.linalg.norm(m_ref.vertices[m_ref.hinges[:, 2]] - m_ref.vertices[m_ref.hinges[:, 1]], axis=-1)
+    m_mid = jnp.asarray(np.isclose(edge_lens, 1.0, atol=1e-3), dtype=jnp.float64)
+    m_diag = jnp.asarray(np.isclose(edge_lens, np.sqrt(2.0), atol=1e-3), dtype=jnp.float64)
+    m_vert = jnp.asarray(np.isclose(edge_lens, 2.0, atol=1e-3), dtype=jnp.float64)
+
+    def _alpha(temp_c: float) -> float:
+        return float(1.0 / (1.0 + np.exp(-(temp_c - t_mid_c) / delta_t_c)))
+
+    def stent_c(q_flat: jnp.ndarray, _th: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        diff = q[bars_j[:, 1]] - q[bars_j[:, 0]]
+        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - l0_j * l0_j)
+        trans = jnp.mean(q - q_ref, axis=0)
+        rot = jnp.mean(jnp.cross(q_ref - com_ref, q - q_ref), axis=0)
+        return jnp.concatenate([bar_c, trans, rot], axis=0)
+
+    def u_thermal(q_flat: jnp.ndarray, th_aug: jnp.ndarray) -> jnp.ndarray:
+        # th_aug = [th_crimp(3), th_deploy(3), alpha_T(1)] -> single JAX compilation across ALL temperatures!
+        th = th_aug[:6]
+        a_t = th_aug[6]
+        k_t = k_martensite + a_t * (k_austenite - k_martensite)
+        k_vec = jnp.full((len(m_ref.hinges),), k_t, dtype=jnp.float64)
+        q = q_flat.reshape((n_verts, 3))
+        d_crimp = th[0] * m_mid + th[1] * m_diag + th[2] * m_vert
+        d_deploy = th[3] * m_mid + th[4] * m_diag + th[5] * m_vert
+        rest_a = phi_ref + (1.0 - a_t) * d_crimp + a_t * d_deploy
+        return hinge_energy(q, hinges_j, rest_a, k_vec) + ipc_contact_energy(
+            q, pairs, thickness=thickness, kappa=kappa
+        )
+
+    a_cold = _alpha(t_catheter_c)
+    a_body = _alpha(t_body_c)
+
+    def _aug(th: jnp.ndarray, a_val: float) -> jnp.ndarray:
+        return jnp.concatenate([th, jnp.array([a_val], dtype=jnp.float64)], axis=0)
+
+    def _outer_r_sq_mean(q_flat: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        return jnp.mean(q[:, 0] ** 2 + q[:, 1] ** 2)
+
+    def _outer_r_max(q_flat: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        return jnp.max(jnp.sqrt(q[:, 0] ** 2 + q[:, 1] ** 2 + 1e-18))
+
+    def _loss_cold(q_flat: jnp.ndarray, th_aug: jnp.ndarray) -> jnp.ndarray:
+        return _outer_r_sq_mean(q_flat) + 0.025 * jnp.sum(th_aug[:3] ** 2)
+
+    def _loss_body(q_flat: jnp.ndarray, th_aug: jnp.ndarray) -> jnp.ndarray:
+        q = q_flat.reshape((n_verts, 3))
+        r_vals = jnp.sqrt(q[:, 0] ** 2 + q[:, 1] ** 2 + 1e-18)
+        # Centered smooth max over the 2*n_circ outer-ring vertices (removes +ln(2*n_circ)/beta offset)
+        r_max_soft = (1.0 / 25.0) * (jax.scipy.special.logsumexp(25.0 * r_vals) - np.log(2.0 * n_circ))
+        return 8.0 * (r_max_soft - r_target_body) ** 2 + 0.020 * jnp.sum(th_aug[3:6] ** 2)
+
+    theta = jnp.array([-0.5, 0.5, -0.4, 0.25, -0.25, 0.2], dtype=jnp.float64)
+    theta_lo = jnp.full((6,), -2.2, dtype=jnp.float64)
+    theta_hi = jnp.full((6,), 2.2, dtype=jnp.float64)
+    eq_cold = solve_constrained_equilibrium(q_ref.reshape(-1), _aug(theta, a_cold), u_thermal, stent_c)
+    eq_body = solve_constrained_equilibrium(q_ref.reshape(-1), _aug(theta, a_body), u_thermal, stent_c)
+
+    ift_fd_err = 0.0
+    if verify_ift_fd:
+        g_ift = np.asarray(
+            implicit_equilibrium_grad(eq_cold.q_star, eq_cold.lam_star, _aug(theta, a_cold), u_thermal, stent_c, _loss_cold)[:6]
+            + implicit_equilibrium_grad(eq_body.q_star, eq_body.lam_star, _aug(theta, a_body), u_thermal, stent_c, _loss_body)[:6]
+        )
+        eps = 1e-6
+        g_fd = np.zeros(6, dtype=np.float64)
+        for j in range(6):
+            e = np.zeros(6, dtype=np.float64)
+            e[j] = eps
+            ec_p = solve_constrained_equilibrium(eq_cold.q_star, _aug(theta + e, a_cold), u_thermal, stent_c)
+            ec_m = solve_constrained_equilibrium(eq_cold.q_star, _aug(theta - e, a_cold), u_thermal, stent_c)
+            eb_p = solve_constrained_equilibrium(eq_body.q_star, _aug(theta + e, a_body), u_thermal, stent_c)
+            eb_m = solve_constrained_equilibrium(eq_body.q_star, _aug(theta - e, a_body), u_thermal, stent_c)
+            lp = float(_loss_cold(ec_p.q_star, _aug(theta + e, a_cold)) + _loss_body(eb_p.q_star, _aug(theta + e, a_body)))
+            lm = float(_loss_cold(ec_m.q_star, _aug(theta - e, a_cold)) + _loss_body(eb_m.q_star, _aug(theta - e, a_body)))
+            g_fd[j] = (lp - lm) / (2.0 * eps)
+        ift_fd_err = float(np.max(np.abs(g_ift - g_fd)))
+
+    optimizer = optax.chain(optax.clip_by_global_norm(3.0), optax.adam(learning_rate=learning_rate))
+    opt_state = optimizer.init(theta)
+    max_c_res = max(eq_cold.constraint_residual, eq_body.constraint_residual)
+
+    for step in range(n_opt_steps):
+        gc = implicit_equilibrium_grad(eq_cold.q_star, eq_cold.lam_star, _aug(theta, a_cold), u_thermal, stent_c, _loss_cold)[:6]
+        gb = implicit_equilibrium_grad(eq_body.q_star, eq_body.lam_star, _aug(theta, a_body), u_thermal, stent_c, _loss_body)[:6]
+        grad = gc + gb
+        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
+            print(
+                f"[NiTi STENT step {step:2d}] R(20C)={float(_outer_r_max(eq_cold.q_star)):.4f} "
+                f"R(37C)={float(_outer_r_max(eq_body.q_star)):.4f} (tgt={r_target_body:.2f}) |g|={float(jnp.linalg.norm(grad)):.3f}"
+            )
+        updates, opt_state = optimizer.update(grad, opt_state, theta)
+        theta = jnp.clip(optax.apply_updates(theta, updates), theta_lo, theta_hi)
+        eq_cold = solve_constrained_equilibrium(eq_cold.q_star, _aug(theta, a_cold), u_thermal, stent_c)
+        eq_body = solve_constrained_equilibrium(eq_body.q_star, _aug(theta, a_body), u_thermal, stent_c)
+        max_c_res = max(max_c_res, eq_cold.constraint_residual, eq_body.constraint_residual)
+
+    # Full smooth thermal deployment sweep 20 C -> 37 C (zero re-JIT!)
+    temps_c = np.linspace(t_catheter_c, t_body_c, 18)
+    r_max_s, r_in_s, d_min_s, q_traj = [], [], [], []
+    q_w = eq_cold.q_star
+    for tc in temps_c:
+        eq_t = solve_constrained_equilibrium(q_w, _aug(theta, _alpha(float(tc))), u_thermal, stent_c)
+        q_w = eq_t.q_star
+        max_c_res = max(max_c_res, eq_t.constraint_residual)
+        q3 = np.asarray(q_w).reshape((n_verts, 3))
+        radii = np.linalg.norm(q3[:, :2], axis=-1)
+        r_max_s.append(float(np.max(radii)))
+        r_in_s.append(float(np.min(radii)))
+        d_min_s.append(float(min_panel_distance(q_w.reshape((n_verts, 3)), pairs)))
+        q_traj.append(q3)
+
+    area_exp_pct = 100.0 * ((r_max_s[-1] ** 2) / (r_max_s[0] ** 2) - 1.0)
+    return NiTiThermalStentResult(
+        thickness=float(thickness),
+        kappa=float(kappa),
+        t_catheter_c=float(t_catheter_c),
+        t_body_c=float(t_body_c),
+        t_mid_c=float(t_mid_c),
+        r_target_body=float(r_target_body),
+        theta_opt=np.asarray(theta).copy(),
+        ift_vs_fd_max_err=ift_fd_err,
+        r_max_catheter=r_max_s[0],
+        r_max_body=r_max_s[-1],
+        r_in_catheter=r_in_s[0],
+        r_in_body=r_in_s[-1],
+        area_expansion_pct=area_exp_pct,
+        min_d_catheter=d_min_s[0],
+        min_d_body=d_min_s[-1],
+        min_d_sweep=float(np.min(d_min_s)),
+        max_constraint_residual=max_c_res,
+        temps_c=temps_c,
+        r_max_sweep=np.asarray(r_max_s, dtype=np.float64),
+        r_in_sweep=np.asarray(r_in_s, dtype=np.float64),
+        min_d_sweep_curve=np.asarray(d_min_s, dtype=np.float64),
+        q_sweep=np.asarray(q_traj, dtype=np.float64),
+    )
+
+
+@dataclass(frozen=True)
+class KreslingS2LogicResult:
+    """2-story (36-DOF) Kresling sequential mechanical-memory IFT inverse design."""
+
+    branch_names: Tuple[str, str, str, str]
+    theta_init: np.ndarray
+    theta_opt: np.ndarray
+    energies_init: np.ndarray
+    energies_opt: np.ndarray
+    heights_opt: np.ndarray
+    target_relative_energies: np.ndarray
+    f_crit_dd_to_cd: float
+    f_crit_cd_to_cc: float
+    selectivity_gap_dc_minus_cd: float
+    ift_vs_fd_max_err: float
+    min_panel_distance_opt: float
+    max_constraint_residual: float
+    ordering_satisfied: bool
+    loss_history: List[float]
+
+
+def optimize_kresling_s2_sequential_logic_ift(
+    target_rel_energies: Sequence[float] = (0.0, 0.90, 0.20, 1.35),
+    n_opt_steps: int = 25,
+    learning_rate: float = 0.08,
+    verify_ift_fd: bool = True,
+    verbose: bool = True,
+) -> KreslingS2LogicResult:
+    """Program sequential axial-load snapping ``DD -> CD -> CC`` on a 36-DOF 2-story Kresling tower.
+
+    Uses exact multi-equilibrium KKT-IFT adjoints across all 4 topological branches simultaneously
+    (``DD=0, DC=1, CD=2, CC=3``), optimizing per-story hinge biases and inter-story ring-crease
+    rest angle & stiffness so that under axial compressive load ``F`` (Gibbs enthalpy
+    ``G_k(F) = U_k + F * h_k``), the tower switches sequentially ``DD -> CD`` at ``F_c1`` and
+    ``CD -> CC`` at ``F_c2 > F_c1``, while the wrong-order branch ``DC`` stays strictly above
+    ``CD`` for all ``F >= 0`` (``U(DD) < U(CD) < U(DC) < U(CC)``).
+    """
+    from manifold_chmc.eval.benchmarks import build_kresling_tower_problem
+
+    prob, _, branch_states, _, _ = build_kresling_tower_problem(
+        n_stories=2,
+        n_sides=4,
+        k_hinge=0.5,
+        k_ring_crease=0.25,
+        thickness=0.08,
+        kappa=2500.0,
+    )
+    mesh = prob.mesh
+    n_verts = int(mesh.vertices.shape[0])
+    n_sides = 4
+    pairs = prob.contact_pairs
+
+    # Partition hinges into story 0, story 1, and inter-story ring crease
+    hinges_np = np.asarray(mesh.hinges, dtype=np.int32)
+    is_s0 = np.zeros(len(hinges_np), dtype=np.float64)
+    is_s1 = np.zeros(len(hinges_np), dtype=np.float64)
+    is_ring = np.zeros(len(hinges_np), dtype=np.float64)
+    for idx, (_, j, k, _) in enumerate(hinges_np):
+        r_lo, r_hi = min(j, k) // n_sides, max(j, k) // n_sides
+        if r_lo == 0 and r_hi == 1:
+            is_s0[idx] = 1.0
+        elif r_lo == 1 and r_hi == 2:
+            is_s1[idx] = 1.0
+        elif r_lo == 1 and r_hi == 1:
+            is_ring[idx] = 1.0
+
+    # Rebuild exact story/ring energy components from mesh topology
+    q_dep_j = jnp.asarray(branch_states[0].reshape((n_verts, 3)), dtype=jnp.float64)
+    q_cc_j = jnp.asarray(branch_states[3].reshape((n_verts, 3)), dtype=jnp.float64)
+    hinges_j = jnp.asarray(hinges_np, dtype=jnp.int32)
+    phi_dep = dihedral_angles(q_dep_j, hinges_j)
+    phi_cc = dihedral_angles(q_cc_j, hinges_j)
+    phi_mid = jnp.arctan2(jnp.sin(phi_dep) + jnp.sin(phi_cc), jnp.cos(phi_dep) + jnp.cos(phi_cc))
+
+    is_s0_j = jnp.asarray(is_s0, dtype=jnp.float64)
+    is_s1_j = jnp.asarray(is_s1, dtype=jnp.float64)
+    is_ring_j = jnp.asarray(is_ring, dtype=jnp.float64)
+
+    # Elastic diagonal bars & ring-stiffening chords (identical to build_kresling_tower_problem)
+    diag_list, chord_list = [], []
+    for s in range(2):
+        lo, hi = s * n_sides, (s + 1) * n_sides
+        for i in range(n_sides):
+            j_next = (i + 1) % n_sides if (s % 2 == 0) else (i - 1) % n_sides
+            diag_list.append([lo + i, hi + j_next])
+        for i in range(n_sides // 2):
+            chord_list.append([hi + i, hi + (i + 2) % n_sides])
+    diag_bars = jnp.asarray(diag_list, dtype=jnp.int32)
+    chord_bars = jnp.asarray(chord_list, dtype=jnp.int32)
+    diag_l0 = jnp.linalg.norm(q_dep_j[diag_bars[:, 1]] - q_dep_j[diag_bars[:, 0]], axis=-1)
+    chord_l0 = jnp.linalg.norm(q_dep_j[chord_bars[:, 1]] - q_dep_j[chord_bars[:, 0]], axis=-1)
+    k_diag_j = jnp.full((len(diag_list),), 1500.0, dtype=jnp.float64)
+    k_chord_j = jnp.full((len(chord_list),), 200.0, dtype=jnp.float64)
+
+    def c_fn(q_flat: jnp.ndarray, _th: jnp.ndarray) -> jnp.ndarray:
+        return prob.constraint_fn(q_flat)
+
+    def u_fn(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
+        # th = [bias_s0, bias_s1, ring_angle_offset, log_k_ring_scale]
+        q = q_flat.reshape((n_verts, 3))
+        rest_a = phi_mid + th[0] * is_s0_j + th[1] * is_s1_j + th[2] * is_ring_j
+        k_ring_eff = 0.5 * jnp.exp(jnp.clip(th[3], -1.5, 2.0))
+        k_h = 0.5 * (is_s0_j + is_s1_j) + k_ring_eff * is_ring_j
+        return (
+            bar_energy(q, diag_bars, diag_l0, k_diag_j)
+            + bar_energy(q, chord_bars, chord_l0, k_chord_j)
+            + hinge_energy(q, hinges_j, rest_a, k_h)
+            + ipc_contact_energy(q, pairs, thickness=0.08, kappa=2500.0)
+        )
+
+    tgt_rel = np.asarray(target_rel_energies, dtype=np.float64)  # [DD=0, DC=0.85, CD=0.15, CC=0.30]
+    theta = jnp.array([0.0, 0.0, 0.0, 0.0], dtype=jnp.float64)
+    theta_init = np.asarray(theta).copy()
+    theta_lo = jnp.array([-1.2, -1.2, -1.8, -1.2], dtype=jnp.float64)
+    theta_hi = jnp.array([1.2, 1.2, 1.8, 1.8], dtype=jnp.float64)
+
+    eqs = [
+        solve_constrained_equilibrium(jnp.asarray(branch_states[i], dtype=jnp.float64), theta, u_fn, c_fn)
+        for i in range(4)
+    ]
+    energies_init = np.array([e.energy for e in eqs], dtype=np.float64)
+
+    def _compute_loss_and_grad(cur_eqs, cur_th):
+        us = np.array([float(u_fn(e.q_star, cur_th)) for e in cur_eqs], dtype=np.float64)
+        rel = us - us[0]  # relative to DD
+        # Quadratic match on [DC-DD, CD-DD, CC-DD] + mild regularization
+        diffs = rel - tgt_rel  # diffs[0] = 0
+        loss_val = float(0.5 * np.sum(diffs[1:] ** 2) + 0.01 * float(jnp.sum(cur_th * cur_th)))
+        # dL/dU_i: for i in {1,2,3} -> +diffs[i]; for i=0 -> -sum_{j=1..3} diffs[j]
+        w_u = np.array([-np.sum(diffs[1:]), diffs[1], diffs[2], diffs[3]], dtype=np.float64)
+        g_tot = 0.02 * cur_th
+        for i in range(4):
+            wi = float(w_u[i])
+            g_tot = g_tot + wi * implicit_equilibrium_grad(
+                cur_eqs[i].q_star, cur_eqs[i].lam_star, cur_th, u_fn, c_fn, u_fn
+            )
+        return loss_val, g_tot, us
+
+    ift_fd_err = 0.0
+    if verify_ift_fd:
+        th_check = jnp.array([0.15, -0.10, 0.25, 0.20], dtype=jnp.float64)
+        eqs_c = [solve_constrained_equilibrium(eqs[i].q_star, th_check, u_fn, c_fn) for i in range(4)]
+        _, g_ift, _ = _compute_loss_and_grad(eqs_c, th_check)
+        g_ift_np = np.asarray(g_ift)
+        eps = 1e-6
+        g_fd = np.zeros(4, dtype=np.float64)
+        for j in range(4):
+            e = np.zeros(4, dtype=np.float64)
+            e[j] = eps
+            ep = [solve_constrained_equilibrium(eqs_c[i].q_star, th_check + e, u_fn, c_fn) for i in range(4)]
+            em = [solve_constrained_equilibrium(eqs_c[i].q_star, th_check - e, u_fn, c_fn) for i in range(4)]
+            lp, _, _ = _compute_loss_and_grad(ep, th_check + e)
+            lm, _, _ = _compute_loss_and_grad(em, th_check - e)
+            g_fd[j] = (lp - lm) / (2.0 * eps)
+        ift_fd_err = float(np.max(np.abs(g_ift_np - g_fd)))
+
+    optimizer = optax.chain(optax.clip_by_global_norm(4.0), optax.adam(learning_rate=learning_rate))
+    opt_state = optimizer.init(theta)
+    loss_hist: List[float] = []
+    max_c_res = max(e.constraint_residual for e in eqs)
+
+    for step in range(n_opt_steps):
+        loss_v, grad, us = _compute_loss_and_grad(eqs, theta)
+        loss_hist.append(loss_v)
+        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
+            rel = us - us[0]
+            print(
+                f"[S2 LOGIC step {step:2d}] relU(DD,DC,CD,CC)=[{rel[0]:+.3f}, {rel[1]:+.3f}, {rel[2]:+.3f}, {rel[3]:+.3f}] "
+                f"loss={loss_v:.4f} |g|={float(jnp.linalg.norm(grad)):.3f}"
+            )
+        updates, opt_state = optimizer.update(grad, opt_state, theta)
+        theta = jnp.clip(optax.apply_updates(theta, updates), theta_lo, theta_hi)
+        eqs = [solve_constrained_equilibrium(eqs[i].q_star, theta, u_fn, c_fn) for i in range(4)]
+        max_c_res = max(max_c_res, *(e.constraint_residual for e in eqs))
+
+    energies_opt = np.array([float(u_fn(e.q_star, theta)) for e in eqs], dtype=np.float64)
+    heights_opt = np.array(
+        [float(jnp.mean(e.q_star.reshape((n_verts, 3))[2 * n_sides :, 2])) for e in eqs],
+        dtype=np.float64,
+    )
+    min_d_opt = float(min(min_panel_distance(e.q_star.reshape((n_verts, 3)), pairs) for e in eqs))
+    # Enthalpy G_k(F) = U_k + F * h_k: critical loads for sequential DD -> CD -> CC switching
+    f_c1 = float((energies_opt[2] - energies_opt[0]) / max(heights_opt[0] - heights_opt[2], 1e-6))
+    f_c2 = float((energies_opt[3] - energies_opt[2]) / max(heights_opt[2] - heights_opt[3], 1e-6))
+    sel_gap = float(energies_opt[1] - energies_opt[2])
+    # Strict sequential enthalpy ordering: DD < CD < DC < CC and 0 < F_c1 < F_c2 with large DC suppression
+    ordered = bool(
+        (energies_opt[0] < energies_opt[2] < energies_opt[1] < energies_opt[3])
+        and (0.0 < f_c1 < f_c2)
+        and (sel_gap > 0.30)
+    )
+
+    return KreslingS2LogicResult(
+        branch_names=("DD", "DC", "CD", "CC"),
+        theta_init=theta_init,
+        theta_opt=np.asarray(theta).copy(),
+        energies_init=energies_init,
+        energies_opt=energies_opt,
+        heights_opt=heights_opt,
+        target_relative_energies=tgt_rel,
+        f_crit_dd_to_cd=f_c1,
+        f_crit_cd_to_cc=f_c2,
+        selectivity_gap_dc_minus_cd=sel_gap,
+        ift_vs_fd_max_err=ift_fd_err,
+        min_panel_distance_opt=min_d_opt,
+        max_constraint_residual=max_c_res,
+        ordering_satisfied=ordered,
+        loss_history=loss_hist,
+    )
 
 
 if __name__ == "__main__":

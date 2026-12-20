@@ -509,8 +509,8 @@ def test_deliverables_generation_deck_poster_overleaf_preview(tmp_path: Path):
     deck_p = build_presentation_deck_html(out_path=tmp_path / "deck.html", repo_root=".")
     assert deck_p.exists() and deck_p.stat().st_size > 100_000
     deck_txt = deck_p.read_text(encoding="utf-8")
-    assert deck_txt.count('<section class="slide') == 15
-    assert deck_txt.count("data:image/png;base64,") == 6
+    assert deck_txt.count('<section class="slide') == 16
+    assert deck_txt.count("data:image/png;base64,") == 7
 
     pdf_p, png_p, svg_p = build_poster_48x36(out_stem=tmp_path / "poster", repo_root=".")
     assert pdf_p.exists() and pdf_p.read_bytes().startswith(b"%PDF-")
@@ -522,7 +522,93 @@ def test_deliverables_generation_deck_poster_overleaf_preview(tmp_path: Path):
         names = set(zf.namelist())
         assert "main.tex" in names
         assert "figures/fig6_extensions_validation.png" in names
+        assert "figures/fig7_advanced_physics_and_logic.png" in names
 
     prev_p = build_paper_preview_html(out_path=tmp_path / "preview.html", repo_root=".")
     assert prev_p.exists() and prev_p.stat().st_size > 100_000
-    assert prev_p.read_text(encoding="utf-8").count("data:image/png;base64,") == 6
+    assert prev_p.read_text(encoding="utf-8").count("data:image/png;base64,") == 7
+
+
+def test_ipc_dry_friction_check_grads_and_hysteresis():
+    from jax.test_util import check_grads
+    from manifold_chmc.design import run_kresling_friction_hysteresis
+    from manifold_chmc.geometry import make_miura_ori_cell
+    from manifold_chmc.physics import (
+        build_contact_pairs,
+        build_ipc_friction_state,
+        edge_edge_distance_sq,
+        ipc_friction_potential,
+        point_triangle_distance_sq,
+    )
+
+    mesh = make_miura_ori_cell(fold_angle_deg=48.0)
+    pairs = build_contact_pairs(mesh)
+    rng = np.random.default_rng(11)
+    q_prev = jnp.asarray(mesh.vertices + 0.01 * rng.standard_normal(mesh.vertices.shape), dtype=jnp.float64)
+    min_vf = float(jnp.sqrt(jnp.min(point_triangle_distance_sq(q_prev[pairs.vf_pairs[:, 0]], q_prev[pairs.vf_pairs[:, 1]], q_prev[pairs.vf_pairs[:, 2]], q_prev[pairs.vf_pairs[:, 3]]))))
+    min_ee = float(jnp.sqrt(jnp.min(edge_edge_distance_sq(q_prev[pairs.ee_pairs[:, 0]], q_prev[pairs.ee_pairs[:, 1]], q_prev[pairs.ee_pairs[:, 2]], q_prev[pairs.ee_pairs[:, 3]]))))
+    fstate = build_ipc_friction_state(q_prev, pairs, thickness=max(min_vf, min_ee) + 0.12, kappa=200.0)
+    fn = jax.jit(lambda q: ipc_friction_potential(q, fstate, mu=0.35, eps_v=2e-3))
+
+    for scale in (0.0, 4e-4, 2e-2):
+        q_t = q_prev + scale * jnp.asarray(rng.standard_normal(q_prev.shape), dtype=jnp.float64)
+        check_grads(fn, (q_t,), order=1, modes=["rev"], rtol=1e-5, atol=1e-6, eps=1e-6)
+
+    fr0 = run_kresling_friction_hysteresis(mu=0.0, thickness=0.28, kappa=500.0, n_half_steps=8)
+    fr1 = run_kresling_friction_hysteresis(mu=0.35, thickness=0.28, kappa=500.0, n_half_steps=8)
+    assert abs(fr0.dissipated_energy) < 1e-6
+    assert fr1.dissipated_energy > 5.0
+    assert fr1.peak_force_load > fr0.peak_force_load
+    assert fr1.max_constraint_residual < 1e-10
+
+
+def test_niti_thermal_stent_and_s2_sequential_logic_ift(tmp_path: Path):
+    from manifold_chmc.design import (
+        optimize_kresling_s2_sequential_logic_ift,
+        optimize_niti_thermal_stent_ift,
+    )
+    from manifold_chmc.eval import plot_fig7_advanced_physics
+
+    niti = optimize_niti_thermal_stent_ift(n_opt_steps=3, verify_ift_fd=True, verbose=False)
+    assert niti.ift_vs_fd_max_err < 1e-6
+    assert niti.max_constraint_residual < 1e-10
+    assert niti.min_d_sweep > 0.24
+    assert niti.r_max_body > niti.r_max_catheter + 0.10
+
+    s2 = optimize_kresling_s2_sequential_logic_ift(n_opt_steps=20, verify_ift_fd=True, verbose=False)
+    assert s2.ift_vs_fd_max_err < 1e-6
+    assert s2.max_constraint_residual < 1e-10
+    assert s2.ordering_satisfied
+    assert s2.selectivity_gap_dc_minus_cd > 0.30
+
+    if Path("exports/advanced_physics_results.json").exists():
+        png_p, svg_p = plot_fig7_advanced_physics("exports/advanced_physics_results.json", tmp_path)
+        assert png_p.exists() and png_p.stat().st_size > 20_000
+        assert svg_p.exists() and svg_p.stat().st_size > 10_000
+
+
+def test_colab_notebook_ast_and_personalization_hooks(tmp_path: Path):
+    import ast
+    import json
+    import zipfile
+    from manifold_chmc.eval import build_overleaf_bundle_zip, build_presentation_deck_html
+
+    nb = json.loads(Path("notebooks/manifold_chmc_colab.ipynb").read_text(encoding="utf-8"))
+    code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]
+    assert len(code_cells) >= 7
+    for c in code_cells:
+        ast.parse("".join(c["source"]))
+    joined = "\n".join("".join(c["source"]) for c in code_cells)
+    assert "run_sparse_verlet_chmc_chains" in joined
+    assert "optimize_niti_thermal_stent_ift" in joined
+
+    deck_p = build_presentation_deck_html(
+        tmp_path / "deck_p.html", repo_root=".", author="Test Researcher", affiliation="Test Lab"
+    )
+    assert "Test Researcher" in deck_p.read_text(encoding="utf-8")
+    zip_p = build_overleaf_bundle_zip(
+        tmp_path / "ov_p.zip", repo_root=".", author="Test Researcher", affiliation="Test Lab"
+    )
+    with zipfile.ZipFile(zip_p) as zf:
+        tex = zf.read("main.tex").decode("utf-8")
+        assert "Test Researcher" in tex and "Test Lab" in tex
