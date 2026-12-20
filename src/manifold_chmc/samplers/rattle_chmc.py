@@ -295,7 +295,8 @@ def _chmc_step_cached(
     """
     k_mom, k_acc = jax.random.split(step_key)
     if step_jitter > 0.0:
-        k_jit = jax.random.fold_in(step_key, 1)
+        # fold_in(..., 2) is strictly disjoint from split(step_key, 2) == (fold_in(0), fold_in(1)).
+        k_jit = jax.random.fold_in(step_key, 2)
         jitter_mult = jax.random.uniform(
             k_jit, shape=(), dtype=q_cur.dtype, minval=1.0 - step_jitter, maxval=1.0 + step_jitter
         )
@@ -578,7 +579,7 @@ def run_verlet_chmc_chains(
                     q_cur, u_cur, g_cur, J_cur, L_cur, c_cur = carry
                     k_mom, k_acc = jax.random.split(step_key)
                     if step_jitter > 0.0:
-                        k_jit = jax.random.fold_in(step_key, 1)
+                        k_jit = jax.random.fold_in(step_key, 2)
                         dt_eff = dt_val * jax.random.uniform(
                             k_jit, shape=(), dtype=dtype, minval=1.0 - step_jitter, maxval=1.0 + step_jitter
                         )
@@ -1054,6 +1055,8 @@ def _build_bar_gauge_sparsity(
 
     n_bars = int(bars_np.shape[0])
     n_gauge = int(gauge_dofs_np.shape[0])
+    if len(set(int(g) for g in gauge_dofs_np)) != n_gauge:
+        raise ValueError("gauge_dofs must contain distinct DOF indices.")
     m_total = n_bars + n_gauge
 
     # Vertex -> list of (bar_idx, sign) where sign = +1 for v_e (head), -1 for u_e (tail)
@@ -1403,7 +1406,7 @@ def run_sparse_verlet_chmc_chains(
                     chord_cond, chord_body, (0, q_trial, jnp.max(jnp.abs(_constraint_vec(q_trial))))
                 )
 
-                # Rare exact tangent-update Newton fallback (using sparse Gram at q_c)
+                # Rare symmetric-Gram quasi-Newton fallback (using updated sparse Gram at q_c)
                 def fb_cond(st):
                     it, _, res = st
                     return (it < 4) & (res > tol) & jnp.isfinite(res)
@@ -1448,7 +1451,7 @@ def run_sparse_verlet_chmc_chains(
                     qc, uc, gc, dc, facc, cc = carry
                     k_mom, k_acc = jax.random.split(step_key)
                     if step_jitter > 0.0:
-                        k_jit = jax.random.fold_in(step_key, 1)
+                        k_jit = jax.random.fold_in(step_key, 2)
                         dt_eff = dt_val * jax.random.uniform(
                             k_jit, shape=(), dtype=dtype, minval=1.0 - step_jitter, maxval=1.0 + step_jitter
                         )

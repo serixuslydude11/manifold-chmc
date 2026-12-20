@@ -288,7 +288,7 @@ def build_presentation_deck_html(
           <div class="takeaway-row">
             <span><b>IPC Dry Friction (μ=0.35):</b> W<sub>diss</sub>={adv['friction_hysteresis']['mu_035']['dissipated_energy']:.1f} (μ=0: 0.00), |c|=2.0×10⁻¹⁵</span>
             <span><b>NiTi Thermal Stent (20→37°C):</b> +{adv['niti_thermal_stent']['area_expansion_pct']:.1f}% area, d<sub>min</sub>={adv['niti_thermal_stent']['min_d_sweep']:.3f} (IFT err {adv['niti_thermal_stent']['ift_vs_fd_max_err']:.1e})</span>
-            <span><b>S=2 Sequential Logic:</b> DD→CD (F<sub>c1</sub>={adv['s2_sequential_logic']['f_crit_dd_to_cd']:.2f}) → CC (F<sub>c2</sub>={adv['s2_sequential_logic']['f_crit_cd_to_cc']:.2f}), DC suppressed +{adv['s2_sequential_logic']['selectivity_gap_dc_minus_cd']:.2f}</span>
+            <span><b>S=2 Sequential Logic:</b> DD→CD (F<sub>c1</sub>={adv['s2_sequential_logic']['f_crit_dd_to_cd']:.2f}) → CC (F<sub>c2</sub>={adv['s2_sequential_logic']['f_crit_cd_to_cc']:.2f}), DC suppressed +{adv['s2_sequential_logic']['selectivity_gap_dc_minus_cd']:.2f} · barriers {adv['s2_sequential_logic']['barrier_dd_to_cd']:.1f} &lt; {adv['s2_sequential_logic']['barrier_dd_to_dc']:.1f}</span>
           </div>
         </section>""" if (f7 and adv) else ""),
         # Slide 12: Figure 4 + Live Links
@@ -310,7 +310,7 @@ def build_presentation_deck_html(
             <div class="card accent-green">
               <h3>Verified Mathematical Guarantees</h3>
               <ul>
-                <li><b>Automated pytest suite (41/41):</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff measure, DEO detailed balance, KKT-IFT, Verlet &amp; RCM-banded Cholesky).</li>
+                <li><b>Automated pytest suite (42/42):</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff &amp; jitter unbiasedness, DEO detailed balance, KKT-IFT, Verlet &amp; RCM-banded Cholesky).</li>
                 <li><b>Zero external datasets · $0 budget:</b> All experiments run locally on Apple Silicon CPU (with turnkey Colab GPU notebook for converged 1,083-DOF &amp; S=4 16-branch sweeps).</li>
                 <li><b>Full transparency:</b> Every figure reads strictly from archived JSON outputs.</li>
               </ul>
@@ -673,11 +673,11 @@ def build_poster_48x36(
 
     _box(36.4, 0.7, 11.1, 8.1, "9. Verification, Limitations & References", "#0E2944")
     t9 = (
-        "Automated Verification: 41/41 float64 pytest checks passing (exact\n"
+        "Automated Verification: 42/42 float64 pytest checks passing (exact\n"
         "grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff,\n"
-        "DEO detailed balance, KKT-IFT, NiTi stent, S=2 logic & RCM banded).\n\n"
-        "Extensions & Limitations: IPC dry friction (W_diss=25.5), 60-DOF\n"
-        "NiTi stent (20→37°C, +56% area) & S=2 sequential logic verified;\n"
+        "jitter unbiasedness, KKT-IFT, NiTi stent, S=2 logic & RCM banded).\n\n"
+        "Extensions & Limitations: IPC dry friction (W_diss=23.9), 60-DOF\n"
+        "NiTi stent (20→37°C, +56% area) & S=2 logic (barriers 6.8 < 13.6);\n"
         "tabletop cardstock measurements & crease plasticity pending.\n\n"
         "Key References: [1] Andersen (1983) RATTLE · [2] Lelièvre et al.\n"
         "(2019) Constrained HMC · [3] Syed et al. (2022) Non-Reversible PT\n"

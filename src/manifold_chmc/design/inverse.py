@@ -1842,15 +1842,17 @@ def run_kresling_friction_hysteresis(
         f_load.append(fc)
         d_load.append(dm)
 
-    f_unload, d_unload = [], []
-    for h_t in h_grid_unload:
+    # Start unloading directly from q_cur at h_min -> h_{N-1}, ..., h_0 (NO duplicate zero-step dwell at h_min!)
+    f_unload = [f_load[-1]]
+    d_unload = [d_load[-1]]
+    for h_t in h_grid_unload[1:]:
         q_cur, fc, dm = _step_to(q_cur, float(h_t))
         f_unload.append(fc)
         d_unload.append(dm)
 
     f_load_arr = np.asarray(f_load, dtype=np.float64)
     f_unload_arr = np.asarray(f_unload, dtype=np.float64)
-    # Closed-loop frictional dissipation W_diss = int_{h_min}^{h_dep} (F_load(h) - F_unload(h)) dh
+    # Exact closed-loop frictional dissipation W_diss = int_{h_min}^{h_dep} (F_load(h) - F_unload(h)) dh
     w_diss = float(np.trapezoid(f_load_arr[::-1] - f_unload_arr, h_grid_unload))
 
     return FrictionHysteresisResult(
@@ -1867,7 +1869,7 @@ def run_kresling_friction_hysteresis(
         dissipated_energy=w_diss,
         max_constraint_residual=max_c_res,
         peak_force_load=float(np.max(f_load_arr)),
-        peak_force_unload=float(np.max(f_unload_arr)),
+        peak_force_unload=float(np.max(f_unload_arr[1:])),
     )
 
 
@@ -2089,6 +2091,8 @@ class KreslingS2LogicResult:
     f_crit_dd_to_cd: float
     f_crit_cd_to_cc: float
     selectivity_gap_dc_minus_cd: float
+    barrier_dd_to_cd: float
+    barrier_dd_to_dc: float
     ift_vs_fd_max_err: float
     min_panel_distance_opt: float
     max_constraint_residual: float
@@ -2098,23 +2102,26 @@ class KreslingS2LogicResult:
 
 def optimize_kresling_s2_sequential_logic_ift(
     target_rel_energies: Sequence[float] = (0.0, 0.90, 0.20, 1.35),
+    target_barrier_margin: float = 4.0,
     n_opt_steps: int = 25,
     learning_rate: float = 0.08,
     verify_ift_fd: bool = True,
     verbose: bool = True,
 ) -> KreslingS2LogicResult:
-    """Program sequential axial-load snapping ``DD -> CD -> CC`` on a 36-DOF 2-story Kresling tower.
+    """Program sequential axial-load snapping ``DD -> CD -> CC`` (thermodynamics & kinetics aligned).
 
     Uses exact multi-equilibrium KKT-IFT adjoints across all 4 topological branches simultaneously
-    (``DD=0, DC=1, CD=2, CC=3``), optimizing per-story hinge biases and inter-story ring-crease
-    rest angle & stiffness so that under axial compressive load ``F`` (Gibbs enthalpy
-    ``G_k(F) = U_k + F * h_k``), the tower switches sequentially ``DD -> CD`` at ``F_c1`` and
-    ``CD -> CC`` at ``F_c2 > F_c1``, while the wrong-order branch ``DC`` stays strictly above
-    ``CD`` for all ``F >= 0`` (``U(DD) < U(CD) < U(DC) < U(CC)``).
+    (``DD=0, DC=1, CD=2, CC=3``) plus explicit diagonal-stiffness saddle-barrier programming
+    (``theta = [bias_s0, bias_s1, ring_angle, log_k_ring, diag_asym]``). Aligns BOTH:
+      1. Gibbs enthalpy switching ``DD -> CD`` at ``F_c1`` and ``CD -> CC`` at ``F_c2 > F_c1``
+         with wrong-order ``DC`` suppressed above ``CD`` for all ``F >= 0``, AND
+      2. Kinetic buckling barrier ordering ``Delta U_barrier(DD->CD) < Delta U_barrier(DD->DC)``
+         so story 0 genuinely buckles first under quasi-static compression!
     """
     from manifold_chmc.eval.benchmarks import build_kresling_tower_problem
+    from manifold_chmc.geometry import make_kresling_tower
 
-    prob, _, branch_states, _, _ = build_kresling_tower_problem(
+    prob, _, branch_states, _, tw_col = build_kresling_tower_problem(
         n_stories=2,
         n_sides=4,
         k_hinge=0.5,
@@ -2141,7 +2148,6 @@ def optimize_kresling_s2_sequential_logic_ift(
         elif r_lo == 1 and r_hi == 1:
             is_ring[idx] = 1.0
 
-    # Rebuild exact story/ring energy components from mesh topology
     q_dep_j = jnp.asarray(branch_states[0].reshape((n_verts, 3)), dtype=jnp.float64)
     q_cc_j = jnp.asarray(branch_states[3].reshape((n_verts, 3)), dtype=jnp.float64)
     hinges_j = jnp.asarray(hinges_np, dtype=jnp.int32)
@@ -2153,43 +2159,60 @@ def optimize_kresling_s2_sequential_logic_ift(
     is_s1_j = jnp.asarray(is_s1, dtype=jnp.float64)
     is_ring_j = jnp.asarray(is_ring, dtype=jnp.float64)
 
-    # Elastic diagonal bars & ring-stiffening chords (identical to build_kresling_tower_problem)
-    diag_list, chord_list = [], []
+    diag_list, diag_story, chord_list = [], [], []
     for s in range(2):
         lo, hi = s * n_sides, (s + 1) * n_sides
         for i in range(n_sides):
             j_next = (i + 1) % n_sides if (s % 2 == 0) else (i - 1) % n_sides
             diag_list.append([lo + i, hi + j_next])
+            diag_story.append(s)
         for i in range(n_sides // 2):
             chord_list.append([hi + i, hi + (i + 2) % n_sides])
     diag_bars = jnp.asarray(diag_list, dtype=jnp.int32)
+    diag_s0_mask = jnp.asarray([1.0 if s == 0 else 0.0 for s in diag_story], dtype=jnp.float64)
+    diag_s1_mask = 1.0 - diag_s0_mask
     chord_bars = jnp.asarray(chord_list, dtype=jnp.int32)
     diag_l0 = jnp.linalg.norm(q_dep_j[diag_bars[:, 1]] - q_dep_j[diag_bars[:, 0]], axis=-1)
     chord_l0 = jnp.linalg.norm(q_dep_j[chord_bars[:, 1]] - q_dep_j[chord_bars[:, 0]], axis=-1)
-    k_diag_j = jnp.full((len(diag_list),), 1500.0, dtype=jnp.float64)
     k_chord_j = jnp.full((len(chord_list),), 200.0, dtype=jnp.float64)
+
+    # Exact kinematic midpoint saddle geometries (twist = 45 deg on story 0 vs story 1)
+    lv = float(np.linalg.norm(branch_states[0].reshape((n_verts, 3))[n_sides] - branch_states[0].reshape((n_verts, 3))[0]))
+    tw_mid = 0.5 * (20.0 + tw_col)
+    h_mid = float(np.sqrt(lv * lv - 2.0 * (1.0 - np.cos(np.deg2rad(tw_mid)))))
+    q_sad_cd = jnp.asarray(make_kresling_tower(2, 4, 1.0, [h_mid, 1.55], [tw_mid, 20.0]).vertices.reshape(-1), dtype=jnp.float64)
+    q_sad_dc = jnp.asarray(make_kresling_tower(2, 4, 1.0, [1.55, h_mid], [20.0, tw_mid]).vertices.reshape(-1), dtype=jnp.float64)
 
     def c_fn(q_flat: jnp.ndarray, _th: jnp.ndarray) -> jnp.ndarray:
         return prob.constraint_fn(q_flat)
 
     def u_fn(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
-        # th = [bias_s0, bias_s1, ring_angle_offset, log_k_ring_scale]
+        # th = [bias_s0, bias_s1, ring_angle_offset, log_k_ring_scale, diag_stiffness_asym]
         q = q_flat.reshape((n_verts, 3))
         rest_a = phi_mid + th[0] * is_s0_j + th[1] * is_s1_j + th[2] * is_ring_j
         k_ring_eff = 0.5 * jnp.exp(jnp.clip(th[3], -1.5, 2.0))
         k_h = 0.5 * (is_s0_j + is_s1_j) + k_ring_eff * is_ring_j
+        asym = jnp.clip(th[4], -0.40, 0.40)
+        k_diag_vec = 1500.0 * (jnp.exp(-asym) * diag_s0_mask + jnp.exp(asym) * diag_s1_mask)
         return (
-            bar_energy(q, diag_bars, diag_l0, k_diag_j)
+            bar_energy(q, diag_bars, diag_l0, k_diag_vec)
             + bar_energy(q, chord_bars, chord_l0, k_chord_j)
             + hinge_energy(q, hinges_j, rest_a, k_h)
             + ipc_contact_energy(q, pairs, thickness=0.08, kappa=2500.0)
         )
 
-    tgt_rel = np.asarray(target_rel_energies, dtype=np.float64)  # [DD=0, DC=0.85, CD=0.15, CC=0.30]
-    theta = jnp.array([0.0, 0.0, 0.0, 0.0], dtype=jnp.float64)
+    def _saddle_loss(th: jnp.ndarray) -> jnp.ndarray:
+        # Smooth penalty enforcing U(q_sad_dc) - U(q_sad_cd) >= target_barrier_margin
+        gap_sad = u_fn(q_sad_dc, th) - u_fn(q_sad_cd, th)
+        return 0.15 * jnp.maximum(0.0, target_barrier_margin - gap_sad) ** 2
+
+    vg_saddle_loss = jax.jit(jax.value_and_grad(_saddle_loss))
+
+    tgt_rel = np.asarray(target_rel_energies, dtype=np.float64)
+    theta = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0], dtype=jnp.float64)
     theta_init = np.asarray(theta).copy()
-    theta_lo = jnp.array([-1.2, -1.2, -1.8, -1.2], dtype=jnp.float64)
-    theta_hi = jnp.array([1.2, 1.2, 1.8, 1.8], dtype=jnp.float64)
+    theta_lo = jnp.array([-1.2, -1.2, -1.8, -1.2, -0.35], dtype=jnp.float64)
+    theta_hi = jnp.array([1.2, 1.2, 1.8, 1.8, 0.35], dtype=jnp.float64)
 
     eqs = [
         solve_constrained_equilibrium(jnp.asarray(branch_states[i], dtype=jnp.float64), theta, u_fn, c_fn)
@@ -2199,13 +2222,12 @@ def optimize_kresling_s2_sequential_logic_ift(
 
     def _compute_loss_and_grad(cur_eqs, cur_th):
         us = np.array([float(u_fn(e.q_star, cur_th)) for e in cur_eqs], dtype=np.float64)
-        rel = us - us[0]  # relative to DD
-        # Quadratic match on [DC-DD, CD-DD, CC-DD] + mild regularization
-        diffs = rel - tgt_rel  # diffs[0] = 0
-        loss_val = float(0.5 * np.sum(diffs[1:] ** 2) + 0.01 * float(jnp.sum(cur_th * cur_th)))
-        # dL/dU_i: for i in {1,2,3} -> +diffs[i]; for i=0 -> -sum_{j=1..3} diffs[j]
+        rel = us - us[0]
+        diffs = rel - tgt_rel
+        s_loss, g_sad = vg_saddle_loss(cur_th)
+        loss_val = float(0.5 * np.sum(diffs[1:] ** 2) + float(s_loss) + 0.01 * float(jnp.sum(cur_th * cur_th)))
         w_u = np.array([-np.sum(diffs[1:]), diffs[1], diffs[2], diffs[3]], dtype=np.float64)
-        g_tot = 0.02 * cur_th
+        g_tot = 0.02 * cur_th + g_sad
         for i in range(4):
             wi = float(w_u[i])
             g_tot = g_tot + wi * implicit_equilibrium_grad(
@@ -2215,14 +2237,14 @@ def optimize_kresling_s2_sequential_logic_ift(
 
     ift_fd_err = 0.0
     if verify_ift_fd:
-        th_check = jnp.array([0.15, -0.10, 0.25, 0.20], dtype=jnp.float64)
+        th_check = jnp.array([0.15, -0.10, 0.25, 0.20, 0.12], dtype=jnp.float64)
         eqs_c = [solve_constrained_equilibrium(eqs[i].q_star, th_check, u_fn, c_fn) for i in range(4)]
         _, g_ift, _ = _compute_loss_and_grad(eqs_c, th_check)
         g_ift_np = np.asarray(g_ift)
         eps = 1e-6
-        g_fd = np.zeros(4, dtype=np.float64)
-        for j in range(4):
-            e = np.zeros(4, dtype=np.float64)
+        g_fd = np.zeros(5, dtype=np.float64)
+        for j in range(5):
+            e = np.zeros(5, dtype=np.float64)
             e[j] = eps
             ep = [solve_constrained_equilibrium(eqs_c[i].q_star, th_check + e, u_fn, c_fn) for i in range(4)]
             em = [solve_constrained_equilibrium(eqs_c[i].q_star, th_check - e, u_fn, c_fn) for i in range(4)]
@@ -2256,15 +2278,26 @@ def optimize_kresling_s2_sequential_logic_ift(
         dtype=np.float64,
     )
     min_d_opt = float(min(min_panel_distance(e.q_star.reshape((n_verts, 3)), pairs) for e in eqs))
+    # Scan exact rigid-bar kinematic buckling barriers DD->CD vs DD->DC
+    tws = np.linspace(20.0, tw_col, 41)
+    u_path_cd, u_path_dc = [], []
+    for tw in tws:
+        h_t = float(np.sqrt(lv * lv - 2.0 * (1.0 - np.cos(np.deg2rad(tw)))))
+        u_path_cd.append(float(u_fn(jnp.asarray(make_kresling_tower(2, 4, 1.0, [h_t, 1.55], [tw, 20.0]).vertices.reshape(-1)), theta)))
+        u_path_dc.append(float(u_fn(jnp.asarray(make_kresling_tower(2, 4, 1.0, [1.55, h_t], [20.0, tw]).vertices.reshape(-1)), theta)))
+    bar_cd = float(max(u_path_cd) - energies_opt[0])
+    bar_dc = float(max(u_path_dc) - energies_opt[0])
+
     # Enthalpy G_k(F) = U_k + F * h_k: critical loads for sequential DD -> CD -> CC switching
     f_c1 = float((energies_opt[2] - energies_opt[0]) / max(heights_opt[0] - heights_opt[2], 1e-6))
     f_c2 = float((energies_opt[3] - energies_opt[2]) / max(heights_opt[2] - heights_opt[3], 1e-6))
     sel_gap = float(energies_opt[1] - energies_opt[2])
-    # Strict sequential enthalpy ordering: DD < CD < DC < CC and 0 < F_c1 < F_c2 with large DC suppression
+    # Both thermodynamics (Gibbs enthalpy) AND kinetics (buckling barrier) must agree!
     ordered = bool(
         (energies_opt[0] < energies_opt[2] < energies_opt[1] < energies_opt[3])
         and (0.0 < f_c1 < f_c2)
         and (sel_gap > 0.30)
+        and (bar_cd < bar_dc - 2.0)
     )
 
     return KreslingS2LogicResult(
@@ -2278,6 +2311,8 @@ def optimize_kresling_s2_sequential_logic_ift(
         f_crit_dd_to_cd=f_c1,
         f_crit_cd_to_cc=f_c2,
         selectivity_gap_dc_minus_cd=sel_gap,
+        barrier_dd_to_cd=bar_cd,
+        barrier_dd_to_dc=bar_dc,
         ift_vs_fd_max_err=ift_fd_err,
         min_panel_distance_opt=min_d_opt,
         max_constraint_residual=max_c_res,

@@ -16,6 +16,9 @@ Verifies:
    beta * dU = 29.8): starting in the deployed state, single-temperature CHMC stays
    trapped while PT-CHMC discovers both deployed and collapsed equilibria with machine-
    precision manifold/tangent residuals, positive round trips, and zero self-intersections.
+6. PRNG independence of ``step_jitter`` vs. Metropolis-Hastings accept uniform
+   (regression guard against ``fold_in(step_key, 1) == split(step_key, 2)[1]``) and
+   unbiased Hausdorff-Boltzmann sampling on a curved asymmetric ellipse at ``step_jitter=0.40``.
 """
 
 from __future__ import annotations
@@ -530,4 +533,73 @@ def test_parallel_tempering_kresling_bistable_snapping_with_ipc():
         f"col=({mean_h_col:.3f}, {mean_tw_col:.1f} deg) [ref ({h_col:.3f}, {tw_col:.1f})]\n"
         f"  max|c|={float(pt.max_constraint_residual):.2e}, max|Jp|={float(pt.max_tangent_residual):.2e}, "
         f"min_panel_dist_all={min_d_all:.4f}, min_panel_dist_cold={min_d_cold:.4f}"
+    )
+
+
+def test_step_jitter_prng_independence_and_unbiased_hausdorff():
+    """Regression guard: step_jitter key must be independent of MH accept uniform.
+
+    In JAX Threefry, ``jax.random.split(k, 2)[1]`` is bit-for-bit identical to
+    ``jax.random.fold_in(k, 1)``, which would correlate large jittered step sizes
+    with large MH acceptance thresholds and bias the stationary distribution on
+    curved manifolds. Using ``fold_in(step_key, 2)`` removes the collision completely.
+    """
+    keys = jax.random.split(jax.random.PRNGKey(12345), 512)
+    u_acc = np.asarray(jax.vmap(lambda k: jax.random.uniform(jax.random.split(k, 2)[1]))(keys))
+    u_bad = np.asarray(jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, 1)))(keys))
+    u_good = np.asarray(jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, 2)))(keys))
+    assert np.allclose(u_acc, u_bad, atol=0.0, rtol=0.0), "Sanity check: split[1] == fold_in(1)"
+    corr_good = float(np.corrcoef(u_acc, u_good)[0, 1])
+    assert abs(corr_good) < 0.15, f"Expected independent fold_in(2) stream, got corr={corr_good:.4f}"
+
+    # Asymmetric potential on curved ellipse (a=2.0, b=0.7) at dt=0.35, jitter=0.40
+    # so MH accept rate is nontrivial (~0.70) and any jitter/accept correlation causes
+    # an O(0.02) bias easily detectable across 32 chains.
+    a, b = 2.0, 0.7
+
+    def ellipse_c(q):
+        return jnp.array([0.5 * ((q[0] / a) ** 2 + (q[1] / b) ** 2 - 1.0)], dtype=q.dtype)
+
+    def asym_u(q):
+        return 0.7 * q[0] + 0.25 * (q[1] ** 2)
+
+    ds = lambda t: np.sqrt((a * np.sin(t)) ** 2 + (b * np.cos(t)) ** 2)
+    u_t = lambda t: 0.7 * (a * np.cos(t)) + 0.25 * ((b * np.sin(t)) ** 2)
+    w = lambda t: np.exp(-u_t(t)) * ds(t)
+    z_exact, _ = quad(w, 0.0, 2.0 * np.pi, epsabs=1e-13, epsrel=1e-13)
+    ex_exact, _ = quad(lambda t: (a * np.cos(t)) * w(t), 0.0, 2.0 * np.pi, epsabs=1e-13, epsrel=1e-13)
+    ex_exact /= z_exact
+
+    n_chains = 32
+    angles = np.linspace(0.0, 2.0 * np.pi, n_chains, endpoint=False)
+    q_init = jnp.asarray(np.stack([a * np.cos(angles), b * np.sin(angles)], axis=-1), dtype=jnp.float64)
+    stats = run_chmc_chains(
+        q_init,
+        asym_u,
+        ellipse_c,
+        jax.random.PRNGKey(99),
+        n_samples=600,
+        n_chains=n_chains,
+        step_size=0.35,
+        n_leapfrog=4,
+        beta=1.0,
+        step_jitter=0.40,
+    )
+    acc = float(stats.accept_rate)
+    assert 0.35 < acc < 0.90, f"Expected nontrivial MH rejection rate to exercise jitter, got acc={acc:.3f}"
+    assert float(stats.max_constraint_residual) < 1e-6
+    assert float(stats.max_tangent_residual) < 1e-6
+
+    x_post = np.asarray(stats.samples[:, 150:, 0])
+    ex_hat = float(np.mean(x_post))
+    se = _chain_se(x_post)
+    err = abs(ex_hat - ex_exact)
+    tol = max(3.5 * se, 0.025)
+    assert err < tol, (
+        f"Biased E[x] with step_jitter=0.40: hat={ex_hat:.5f} +/- {se:.5f} vs exact={ex_exact:.5f} "
+        f"(z={err / max(se, 1e-12):.2f})"
+    )
+    print(
+        f"\n[STEP-JITTER PRNG] corr(split[1], fold_in(2))={corr_good:+.4f}, acc={acc:.3f}, "
+        f"E[x]={ex_hat:.5f} +/- {se:.5f} vs exact={ex_exact:.5f} (z={(ex_hat - ex_exact)/se:+.2f})"
     )

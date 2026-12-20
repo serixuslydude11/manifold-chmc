@@ -322,3 +322,22 @@
   - Upgraded `notebooks/manifold_chmc_colab.ipynb` (7 AST-verified code cells) with turnkey GPU benchmarks for converged `1,083`-DOF `miura_9x9` (`R-hat < 1.05`) and 4-story `16`-branch Kresling (`S = 4K = 14`)auto-downscaled on CPU.
   - Added `--author` and `--affiliation` personalization CLI hooks in `deliverables.py`.
 - **Fast Targeted Verification (`float64`zero regressions on untouched Phase 0–4 modules):** `.venv/bin/pytest -v -s tests/test_phase5_inverse_and_export.py -k "publication_static_figures or deliverables or friction or niti or colab"` -> **`5 passed in 47.45s`** (total suite now **`41` tests** collected across Phases 0–5 and all extensions).
+
+
+---
+
+## 2026-12-21 — Skeptical Full-Repository Audit & Surgical Fixes
+
+- **Audit Bug #1 (CRITICAL — Fixed): `step_jitter` PRNG Key Collision (`rattle_chmc.py`):**
+  - Discovered that `jax.random.fold_in(step_key1)` collided identically (`corr = 1.0`) with `k_acc = jax.random.split(step_key2)[1]` across `_chmc_step_cached``run_verlet_chmc_chains`and `run_sparse_verlet_chmc_chains`causing a `-0.01986` bias on an asymmetric curved ellipse at `acc = 0.70jitter = 0.40`.
+  - Fixed all 3 call sites to `jax.random.fold_in(step_key2)` (`corr ≈ 0`). Verified on 64 chains (`dt = 0.35jitter = 0.40`): `E[x] = -0.78802 +/- 0.00643` vs. exact quadrature `-0.79098` (`z = +0.46 sigma`unbiased!). Added regression test `test_step_jitter_prng_independence_and_unbiased_hausdorff`.
+- **Audit Bug #2 (HIGH — Fixed): Kinetic vs. Thermodynamic Conflict in `S = 2` Sequential Logic (`inverse.py`):**
+  - Initial `S = 2` equilibrium-only design had `U_barrier(DD->DC) = 9.36 < U_barrier(DD->CD) = 9.70`meaning story 1 would kinetically buckle first despite lower Gibbs enthalpy for `CD`.
+  - Added per-story diagonal stiffness asymmetry (`theta[4]`) + smooth midpoint saddle-barrier margin into `optimize_kresling_s2_sequential_logic_ift`. Re-run (`29.6s`): **`IFT_err = 4.39e-9`**Gibbs enthalpy `F_c1 = 0.242` (`DD->CD`)`F_c2 = 3.028` (`CD->CC`)`DC` suppressed `+0.872`AND aligned kinetic barriers **`bar_CD = 6.79 < bar_DC = 13.61`** (`2.0×` lower for story 0!).
+- **Audit Bug #3 (HIGH — Fixed): Duplicate Turnaround Dwell Step in IPC Friction Hysteresis (`inverse.py`):**
+  - Removed repeated `h_min -> h_min` zero-displacement step that relaxed `forces_unload[0]` back to frictionless `520.49`.
+  - Re-run (`6.6s`): `mu = 0` gives exact `W_diss = 0.000000`; `mu = 0.35` gives clean closed hysteresis **`W_diss = 23.89`**`peak_load = 658.52``peak_unload = 238.39` (`|c| = 2.00e-15`).
+- **Audit Item #4 & Doc Sync (Fixed):** Corrected asymmetric Kresling wording across `paper.md``paper.tex``README.md``presentation_and_qa.md``complete_guide.md`and `fig6` (`~2.6×` entropic boost overtaking `DD`/`DC` and rivaling minimum `CD`reporting both `init DD R-hat = 1.036``init CC R-hat = 1.089``bidirectional TV = 0.139`)documented the `PT-RW-MCMC` heat-capacity mechanism and `ESS_ref` self-reference transparencyfixed sparse fallback comment & duplicate `gauge_dofs` guardsynced all counts (`42` tests`16-slide``7` figures`--repo-root`)and regenerated Figs. 6 & 7 + all deliverables.
+- **Fast Targeted Verification (`float64`doc-drift = 0`paper.tex` non-ASCII = 0):**
+  - `.venv/bin/pytest --collect-only -q` -> **`42 tests collected`**.
+  - `.venv/bin/pytest -v -s tests/test_phase3_parallel_tempering.py::test_step_jitter_prng_independence_and_unbiased_hausdorff tests/test_phase5_inverse_and_export.py -k "step_jitter or publication_static_figures or deliverables or friction or niti or colab"` -> **`6 passed in 51.73s`** (`corr(split[1]fold_in(2)) = +0.0688``acc = 0.746``E[x] = -0.95881 +/- 0.01889` vs exact `-0.97129``z = +0.66`; friction turnaround + `S=2` kinetic/thermodynamic barrier assertions + all 7 figures + deliverables + Colab AST all pass).

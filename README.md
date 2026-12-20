@@ -6,7 +6,7 @@ A \$0-budgetpure-math/simulation engine in **JAX** (`float64`) combining differe
 
 ## Quick Start
 ```bash
-# Run the full 41-test verification suite (Phases 0-5 + Verlet + RCM banded 1083-DOF + quadratic contact + IPC friction + NiTi stent + S=2 logic + deliverables)
+# Run the full 42-test verification suite (Phases 0-5 + Verlet + RCM banded 1083-DOF + quadratic contact + IPC friction + NiTi stent + S=2 logic + deliverables)
 .venv/bin/pytest -v -s
 
 # Run converged Phase 4 scaling (12 -> 243 DOFs) & 9-method multi-stable branch-coverage benchmarks
@@ -42,10 +42,10 @@ PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.deliverables --repo-roo
 | `kresling_s3_n4` | 48 | `PT-RW-MCMC (DEOK=10)` | 1/8 (12.5%) | 0 | `12` rw/swapswap `27–33%``max\|c\| = 0.112` |
 | `kresling_s3_n4` | 48 | `L-BFGS-B (globalR=64std=0.8)` | 4/8 (50%) | N/A | `33/64` valid (`48%` fail)`min_d = 0.0018` |
 | `kresling_s3_n4` | 48 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | ≤1/8 (≤12.5%) | N/A | wide Adam `0/8`; rest trapped at `DDD` |
-| `kresling_s2_asym` | 36 | **`PT-CHMC (DEOK=10bi-dir)`** | **4/4 (100%)** | **156 / 141** | `R-hat = 1.036`matches Laplace (`TV = 0.070`)entropic `CC` max |
+| `kresling_s2_asym` | 36 | **`PT-CHMC (DEOK=10bi-dir)`** | **4/4 (100%)** | **156 / 141** | `R-hat = 1.036 / 1.089` (`TV = 0.139`)matches Laplace (`TV = 0.070`)`~2.6×` entropic `CC` boost |
 | `kresling_s2_asym` | 36 | `PT-RW-MCMC` / `L-BFGS-B (R=64)` | 1/4 · 3/4 | 2 · N/A | `PT-RW` traps in `CC`; `L-BFGS-B` `90.6%` fail & misses min `CD` |
 
-All `PT-CHMC` runs maintain `max|c| <= 1e-11` and `0` self-intersections. Optimizer endpoints are credited only if within `0.05` RMS vertex distance of an exact branch equilibrium. The **asymmetric ring-coupled 2-story tower** (`docs/asymmetric_kresling.json``k_ring=0.25``U ∈ [1.2951.704]`) closes the equal-energy caveat and proves **curved-manifold entropic stabilization**: highest-energy `CC` becomes the most populated state (`39.4%`matching manifold Laplace `37.0%`while energy-only `exp(-3U)` fails with `TV = 0.256`).
+All `PT-CHMC` runs maintain `max|c| <= 1e-11` and `0` self-intersections. Optimizer endpoints are credited only if within `0.05` RMS vertex distance of an exact branch equilibrium. The **asymmetric ring-coupled 2-story tower** (`docs/asymmetric_kresling.json``k_ring=0.25``U ∈ [1.2951.704]`) closes the equal-energy caveat and proves **curved-manifold entropic stabilization**: highest-energy `CC` gets a `~2.6×` entropic boost (`14.2% -> 36–39%`matching manifold Laplace `37.0%`)overtaking both lower-energy `DD`/`DC` to rival ground-state `CD` (`36–41%`Laplace `43.3%`)while energy-only `exp(-3U)` fails (`TV = 0.256`).
 
 ### 2. Converged Manifold Scaling (`12 -> 243` DOFs)Exact RCM-Banded Scaling (`1,083` DOFs) & Penalty Collapse
 - **Converged Scaling (`12 -> 243` DOFs8 chains × 1000 samplesburn-in 200L=8±20% step jitter):** `RATTLE-CHMC` converges across all 7 sizes (**`R-hat = 1.003–1.017`**) with `max|c(q)| <= 1e-11` (`acc = 0.87–1.00``0` self-intersections`~9.6` orders of magnitude tighter than tuned `RW-MCMC`)while no `RW-MCMC` run converges (`R-hat = 1.68–3.00`recovering only `0.28–2.21%` of exact-manifold variance).
@@ -68,9 +68,9 @@ All `PT-CHMC` runs maintain `max|c| <= 1e-11` and `0` self-intersections. Optimi
   - *Same-thick-physics test (`kappa = 500` for both `theta_zero` and `theta_IPC`):* `theta_zero` arrests at the same wall radius (`1.1156` vs. `1.1164`) while wasting **`2.04×` actuation effort** (`||theta||^2 = 9.538` vs. `4.666``-51.1%` lower for `theta_IPC`) and generating **`4.62×` higher contact stress** (`E_IPC = 0.0290` vs. `0.0063`true loss `1.2449` vs. `1.1002`).
 - **Head-to-Head Contact Baseline ($C^1$ Quadratic Soft-Contact Penalty vs. $C^2$ IPC`exports/contact_baseline_comparison.json`):** Tuned quadratic penalties (`k = 50..5e4`) match IPC closely under gentle quasi-static stent crimpingbut suffer a stiffness dilemma on Kresling IFT (soft `k=50` crushes to `d=0.0264` / `ΔU=+12.83`; stiff `k≥5e3` sacrifices `10–12%` stroke vs. IPC's winning `loss = -0.985stroke = 0.499`)and in hot `PT-CHMC` (`k=2500`) let panels crush **`26×` closer to zero** (`0.00073` vs. IPC `0.0191`) while hardening to `k=2.5e5` drops hot acceptance (`0.971 → 0.894`).
 - **Advanced Mechanics & Programmable Sequential Logic (`exports/advanced_physics_results.json`Figure 7):**
-  - *Smooth IPC Dry Coulomb Friction (`contact.py``check_grads` passed across `u=0`stick & slip):* 24-DOF Kresling loading/unloading gives exact `W_diss = 0.000000` at `mu = 0` and **`W_diss = 25.46`** (`+26.5%` peak compressive force`max|c| = 2.00e-15`) at `mu = 0.35`.
+  - *Smooth IPC Dry Coulomb Friction (`contact.py``check_grads` passed across `u=0`stick & slip):* 24-DOF Kresling loading/unloading gives exact `W_diss = 0.000000` at `mu = 0` and **`W_diss = 23.89`** (`+26.5%` peak compressive force`max|c| = 2.00e-15`) at `mu = 0.35`.
   - *60-DOF Thermally Actuated NiTi Stent (`20°C → 37°C``T_m = 30°C``k_A/k_M = 2.5×`):* KKT-IFT adjoint (`max_err = 1.86e-10`) holds collision-free catheter crimping (`R_max = 1.1164min_d = 0.2462`) and self-deploys **`+56.0%` in area** to `R_max = 1.3942` (target `1.39`interactive 3D [`exports/niti_thermal_stent_deployment.html`](exports/niti_thermal_stent_deployment.html)).
-  - *36-DOF `S = 2` Programmable Sequential Mechanical Logic:* Multi-equilibrium KKT-IFT (`max_err = 4.79e-9`) programs strict Gibbs-enthalpy switching `DD → CD` at `F_c1 = 0.183` and `CD → CC` at `F_c2 = 2.481`suppressing wrong-order `DC` by `ΔU = +0.761` for all `F ≥ 0`.
+  - *36-DOF `S = 2` Programmable Sequential Mechanical Logic:* Multi-equilibrium KKT-IFT + saddle-barrier programming (`max_err = 4.39e-9`) aligns both thermodynamics (Gibbs enthalpy switches `DD → CD` at `F_c1 = 0.242` and `CD → CC` at `F_c2 = 3.028`suppressing `DC` by `ΔU = +0.872`) and kinetics (`ΔU_b(DD→CD) = 6.79` vs. `ΔU_b(DD→DC) = 13.61``2.0×` lower for story 0).
 
 ## Repository Layout
 ```text
@@ -94,11 +94,11 @@ manifold-chmc/
 │   └── manifold_chmc_colab.ipynb   # Ready-to-run Colab GPU / local interactive notebook
 ├── exports/                        # Printable .svg1:1 cardstock PDF.stlPlotly .htmldeckposter & Overleaf zip
 │   ├── cardstock_print_pack.pdf    # 7-page true 1:1 mm US Letter cardstock print pack (rulers + A/B labels)
-│   ├── presentation_deck.html      # Offline 15-slide interactive HTML5 deck (print-to-PDF ready)
+│   ├── presentation_deck.html      # Offline 16-slide interactive HTML5 deck (print-to-PDF ready)
 │   ├── poster_48x36.{pdf,png,svg}  # Print-ready 48"x36" ISEF tri-fold scientific poster
 │   ├── paper_overleaf.zip          # One-click Overleaf upload bundle (main.tex + figures/)
 │   ├── paper_preview.html          # Standalone styled academic HTML preview of docs/paper.md
-│   └── figures/                    # 6 publication-grade 300 DPI PNG + vector SVG figures
+│   └── figures/                    # 7 publication-grade 300 DPI PNG + vector SVG figures
 ├── src/manifold_chmc/
 │   ├── geometry/
 │   │   ├── mesh.py                 # Miura-ori tessellationsKresling towerscylindrical stents
@@ -114,7 +114,7 @@ manifold-chmc/
 │   └── eval/
 │       ├── benchmarks.py           # ESSpooled ESS_refESJDR-hatscalingbranchasymmetric & penalty suites
 │       ├── visualize.py            # Interactive Plotly 3D mesh viewers & folding animations
-│       ├── figures.py              # Publication matplotlib 300 DPI PNG & vector SVG generator (Figs 1–6)
-│       └── deliverables.py         # 15-slide HTML deck48"x36" posterOverleaf zip & paper preview builder
-└── tests/                          # 41 verification tests across Phases 0-5 & all extensions
+│       ├── figures.py              # Publication matplotlib 300 DPI PNG & vector SVG generator (Figs 1–7)
+│       └── deliverables.py         # 16-slide HTML deck48"x36" posterOverleaf zip & paper preview builder
+└── tests/                          # 42 verification tests across Phases 0-5 & all extensions
 ```

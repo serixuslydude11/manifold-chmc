@@ -760,13 +760,13 @@ def plot_fig6_extensions(
 
     ax1.bar(x - w, p_u, width=w, color="#CCCCCC", edgecolor=C_DARK, lw=0.7, label=r"Energy-only $e^{-\beta U}$ (ignores entropy)")
     ax1.bar(x, p_lap, width=w, color=C_SKY, edgecolor=C_DARK, lw=0.7, label=r"Manifold Laplace $e^{-\beta U}|Z^\top H Z|^{-1/2}$")
-    ax1.bar(x + w, p_pt, width=w, color=C_BLUE, edgecolor=C_DARK, lw=0.7, label=r"PT-CHMC (pooled, $\hat{R}=1.036$)")
+    ax1.bar(x + w, p_pt, width=w, color=C_BLUE, edgecolor=C_DARK, lw=0.7, label=r"PT-CHMC (pooled, $\hat{R}=1.04 / 1.09$)")
 
     ax1.annotate(
-        "Highest energy (U=1.70),\nyet MOST populated (~39%)\nvia manifold entropy!",
+        "Highest energy (U=1.70):\n~2.6× entropic boost\n(overtakes DD & DC,\nrivals min CD!)",
         xy=(3 + w, p_pt[3]),
-        xytext=(1.55, 55.0),
-        fontsize=7.1,
+        xytext=(1.45, 51.0),
+        fontsize=7.0,
         color=C_BLUE,
         arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
         bbox={"boxstyle": "round,pad=0.22", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.95},
@@ -978,12 +978,19 @@ def plot_fig7_advanced_physics(
     ax3.axvline(fc2, color=C_PURPLE, ls=":", lw=1.3)
     ax3.text(fc1 + 0.06, 0.16, rf"$F_{{c1}}={fc1:.2f}$" + "\nDD→CD", fontsize=7.0, color=C_GREEN, fontweight="bold")
     ax3.text(fc2 + 0.06, 0.92, rf"$F_{{c2}}={fc2:.2f}$" + "\nCD→CC", fontsize=7.0, color=C_PURPLE, fontweight="bold")
+    bar_cd = s2.get("barrier_dd_to_cd")
+    bar_dc = s2.get("barrier_dd_to_dc")
+    bar_line = (
+        f"\nKinetics aligned: ΔU_b(CD)={bar_cd:.1f} < ΔU_b(DC)={bar_dc:.1f}"
+        if (bar_cd is not None and bar_dc is not None)
+        else ""
+    )
     ax3.annotate(
-        f"Wrong-order DC suppressed\nby ΔU = +{s2['selectivity_gap_dc_minus_cd']:.2f} ∀ F ≥ 0\n"
-        f"(IFT err = {s2['ift_vs_fd_max_err']:.1e})",
+        f"Wrong-order DC suppressed\nby ΔU = +{s2['selectivity_gap_dc_minus_cd']:.2f} ∀ F ≥ 0"
+        f"{bar_line}\n(IFT err = {s2['ift_vs_fd_max_err']:.1e})",
         xy=(1.5, (u_opt[1] - u_opt[0]) + 1.5 * (h_opt[1] - h_opt[0])),
-        xytext=(0.15, -1.05),
-        fontsize=6.9,
+        xytext=(0.12, -1.12),
+        fontsize=6.6,
         color=C_VERMILION,
         arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.0},
         bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.95},

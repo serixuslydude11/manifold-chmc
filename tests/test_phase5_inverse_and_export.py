@@ -559,6 +559,7 @@ def test_ipc_dry_friction_check_grads_and_hysteresis():
     assert abs(fr0.dissipated_energy) < 1e-6
     assert fr1.dissipated_energy > 5.0
     assert fr1.peak_force_load > fr0.peak_force_load
+    assert fr1.peak_force_unload < fr0.peak_force_load  # verifies no duplicate h_min dwell artifact!
     assert fr1.max_constraint_residual < 1e-10
 
 
@@ -580,6 +581,7 @@ def test_niti_thermal_stent_and_s2_sequential_logic_ift(tmp_path: Path):
     assert s2.max_constraint_residual < 1e-10
     assert s2.ordering_satisfied
     assert s2.selectivity_gap_dc_minus_cd > 0.30
+    assert s2.barrier_dd_to_cd < s2.barrier_dd_to_dc - 2.0
 
     if Path("exports/advanced_physics_results.json").exists():
         png_p, svg_p = plot_fig7_advanced_physics("exports/advanced_physics_results.json", tmp_path)
