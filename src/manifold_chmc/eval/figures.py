@@ -758,12 +758,19 @@ def plot_fig6_extensions(
     p_lap = np.array(asym["manifold_laplace_free_energy_probs"]) * 100.0
     p_pt = np.array(asym["pooled_pt_chmc_probs"]) * 100.0
 
+    rhat_dd = float(asym["pt_chmc_from_deployed"]["rhat_height"])
+    rhat_cc = float(asym["pt_chmc_from_highest"]["rhat_height"])
+    tv_lap = float(asym["pooled_vs_laplace_tv_distance"])
+    cc_boost = float(p_pt[3] / max(p_u[3], 1e-12))
     ax1.bar(x - w, p_u, width=w, color="#CCCCCC", edgecolor=C_DARK, lw=0.7, label=r"Energy-only $e^{-\beta U}$ (ignores entropy)")
     ax1.bar(x, p_lap, width=w, color=C_SKY, edgecolor=C_DARK, lw=0.7, label=r"Manifold Laplace $e^{-\beta U}|Z^\top H Z|^{-1/2}$")
-    ax1.bar(x + w, p_pt, width=w, color=C_BLUE, edgecolor=C_DARK, lw=0.7, label=r"PT-CHMC (pooled, $\hat{R}=1.04 / 1.09$)")
+    ax1.bar(
+        x + w, p_pt, width=w, color=C_BLUE, edgecolor=C_DARK, lw=0.7,
+        label=rf"PT-CHMC (pooled, $\hat{{R}}={rhat_dd:.2f}/{rhat_cc:.2f}$, TV={tv_lap:.3f})",
+    )
 
     ax1.annotate(
-        "Highest energy (U=1.70):\n~2.6× entropic boost\n(overtakes DD & DC,\nrivals min CD!)",
+        f"Highest energy (U=1.70):\n{cc_boost:.2f}× entropic boost\n(overtakes DD & DC,\nrivals min CD!)",
         xy=(3 + w, p_pt[3]),
         xytext=(1.45, 51.0),
         fontsize=7.0,

@@ -39,45 +39,45 @@
     "n_branches_found": 4,
     "coverage": 1.0,
     "branch_counts": {
-      "0": 144,
-      "1": 820,
-      "2": 1230,
-      "3": 1646
+      "0": 508,
+      "1": 1510,
+      "2": 4690,
+      "3": 3692
     },
     "branch_probs": [
-      0.0375,
-      0.21354166666666666,
-      0.3203125,
-      0.42864583333333334
+      0.048846153846153845,
+      0.1451923076923077,
+      0.45096153846153847,
+      0.355
     ],
-    "rhat_height": 1.0891396479013642,
-    "round_trips": 141,
+    "rhat_height": 1.0296795274649988,
+    "round_trips": 335,
     "swap_rates": [
-      0.546,
-      0.544,
-      0.546,
-      0.527,
-      0.518,
-      0.518,
-      0.525,
+      0.524,
+      0.54,
+      0.534,
       0.516,
-      0.51
+      0.527,
+      0.527,
+      0.517,
+      0.513,
+      0.512
     ],
-    "max_constraint_residual": 9.998446515169235e-12,
-    "max_tangent_residual": 6.332712132461893e-12,
-    "min_panel_distance": 0.06032774561153458,
+    "max_constraint_residual": 9.999889805101247e-12,
+    "max_tangent_residual": 7.000622304076387e-12,
+    "min_panel_distance": 0.05878519687003709,
     "n_self_intersections": 0,
-    "wall_time_s": 95.22453820801456
+    "wall_time_s": 120.03945474998909
   },
   "pooled_pt_chmc_probs": [
-    0.06354166666666666,
-    0.17890625,
-    0.36354166666666665,
-    0.3940104166666667
+    0.054038461538461535,
+    0.15826923076923077,
+    0.42682692307692305,
+    0.36086538461538464
   ],
-  "bidirectional_tv_distance": 0.13854166666666667,
-  "bidirectional_max_prob_diff": 0.08645833333333336,
-  "pooled_vs_laplace_tv_distance": 0.06959197268840038,
+  "bidirectional_tv_distance": 0.048269230769230786,
+  "bidirectional_max_prob_diff": 0.048269230769230786,
+  "pooled_vs_laplace_tv_distance": 0.016703547429527246,
   "pt_rw_mcmc": {
     "n_branches_found": 1,
     "coverage": 0.25,
@@ -112,43 +112,43 @@
   "beta_min": 0.04,
   "n_replicas": 10,
   "n_chains": 8,
-  "n_rounds": 640,
-  "burn_in_rounds": 160,
+  "n_rounds": 1600,
+  "burn_in_rounds": 300,
   "pt_chmc_from_deployed": {
     "label": "PT-CHMC (init deployed DD)",
     "init_branch": "DD",
     "n_branches_found": 4,
     "coverage": 1.0,
     "branch_counts": {
-      "0": 344,
-      "1": 554,
-      "2": 1562,
-      "3": 1380
+      "0": 616,
+      "1": 1782,
+      "2": 4188,
+      "3": 3814
     },
     "branch_probs": [
-      0.08958333333333333,
-      0.14427083333333332,
-      0.40677083333333336,
-      0.359375
+      0.05923076923076923,
+      0.17134615384615384,
+      0.4026923076923077,
+      0.36673076923076925
     ],
-    "rhat_height": 1.036249501786417,
-    "round_trips": 156,
+    "rhat_height": 1.0344784733718113,
+    "round_trips": 335,
     "swap_rates": [
-      0.568,
-      0.544,
-      0.542,
+      0.518,
+      0.549,
+      0.531,
       0.519,
-      0.516,
-      0.507,
-      0.516,
-      0.534,
-      0.494
+      0.508,
+      0.512,
+      0.513,
+      0.52,
+      0.506
     ],
-    "max_constraint_residual": 9.999334693588935e-12,
-    "max_tangent_residual": 6.8265393338151625e-12,
-    "min_panel_distance": 0.07069767574907672,
+    "max_constraint_residual": 9.999778782798785e-12,
+    "max_tangent_residual": 6.31450447485804e-12,
+    "min_panel_distance": 0.06894719747371844,
     "n_self_intersections": 0,
-    "wall_time_s": 106.86127937500714
+    "wall_time_s": 142.29277933298727
   },
-  "pooled_vs_energy_only_tv_distance": 0.2557738410253473
+  "pooled_vs_energy_only_tv_distance": 0.21905984106185344
 }

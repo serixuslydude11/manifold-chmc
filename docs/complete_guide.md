@@ -22,7 +22,7 @@ This document explains **everything inside the `manifold-chmc/` folder**: the sc
 
 ### 1.1 Why `manifold-chmc` Exists
 Deployable origami metamaterials (Miura-ori auxetic sheetsmulti-stable Kresling towersKuribayashi–You cylindrical waterbomb stents) convert inexpensive flat sheets into programmable 3D actuators and biomedical devices. Simulating and inverse-designing them faces **four coupled challenges**:
-1. **CurvedHigh-Codimension Constraint Manifolds:** Rigid or inextensible panels confine realizable vertex positions $q \in \mathbb{R}^{3N}$ to a thin nonlinear manifold $\mathcal{M} = \{q \in \mathbb{R}^{3N} : c(q) = 0\}$ where codimension $M \approx 0.8\text{–}0.9 \times 3N$. Ambient penalty random-walk MCMC suffers exact $O(k_{\mathrm{pen}}^{-1/2})$ exploration collapse when forced onto $\mathcal{M}$ (proven quantitatively in [docs/penalty_sweep.json](penalty_sweep.json): **`15,778×`** spread collapse and **`8.11 × 10⁷×`** `ESJD/s` collapse at $k_{\mathrm{pen}} = 10^{10}$ against converged `RATTLE-CHMC` with $\hat{R} = 1.030$).
+1. **CurvedHigh-Codimension Constraint Manifolds:** Rigid or inextensible panels confine realizable vertex positions $q \in \mathbb{R}^{3N}$ to a thin nonlinear manifold $\mathcal{M} = \{q \in \mathbb{R}^{3N} : c(q) = 0\}$ where codimension $M \approx 0.8\text{–}0.9 \times 3N$. Ambient penalty random-walk MCMC suffers exact $O(k_{\mathrm{pen}}^{-1/2})$ exploration collapse when forced onto $\mathcal{M}$ (proven quantitatively in [docs/penalty_sweep.json](penalty_sweep.json): **`14,247×`** spread collapse and **`8.52 × 10⁷×`** `ESJD/s` collapse at $k_{\mathrm{pen}} = 10^{10}$ against converged `RATTLE-CHMC` with $\hat{R} = 1.006$).
 2. **Finite-Thickness Self-Intersection Physics:** Zero-thickness kinematic models admit physically impossible inside-out folding branches that jam or tear upon fabrication and degrade sharply under real thick-panel contact (proven via non-tautological same-thick-physics evaluation on both Kresling cells and 60-DOF cylindrical stents).
 3. **Disconnected Multi-Stable Snapping Basins:** Multi-story Kresling towers have $2^S$ disconnected topological equilibria separated by deep elastic buckling barriers ($\approx 30\,k_B T$ per story). Single-temperature samplerslocal/wide gradient optimizersand even parallel-tempered ambient `PT-RW-MCMC` stay trapped in the initial basin ($1/2^S$ coverage)while global `L-BFGS-B` ($R=64\sigma=0.8$) drops to $4/8$ on $S=3$ with $42\text{–}52\%$ restart failure.
 4. **Valid Differentiable Inverse Design:** Naive backpropagation through discrete Metropolis–Hastings accept/reject steps yields broken gradients. Valid inverse design requires either **thermodynamic free-energy gradients** over discovered basins or **KKT Implicit Function Theorem (IFT) adjoint differentiation** at constrained equilibria.
@@ -91,16 +91,16 @@ manifold-chmc/
 │   ├── paper.md                            # Publication-style technical research paper (Markdown)
 │   ├── paper.tex                           # Self-contained two-column LaTeX research manuscript
 │   ├── physical_fold_test_checklist.md     # Step-by-step blind cardstock folding & measurement checklist (unperformed)
-│   ├── presentation_and_qa.md              # Deck blueprint48x36" poster layoutdemo script & 15 judge Q&A answers
+│   ├── presentation_and_qa.md              # Deck blueprint48x36" poster layoutdemo script & 16 judge Q&A answers
 │   ├── complete_guide.md                   # THIS FILE: exhaustive guide to literally everything in the folder & further tasks
 │   ├── phase4_benchmarks.json              # Verified converged 12->243 DOF scaling50x matched check & S=1/2 9-method branches
 │   ├── penalty_sweep.json                  # Verified converged k_pen = 1e4 -> 1e10 RW-MCMC collapse sweep vs RATTLE-CHMC
 │   ├── high_dof_verlet_scaling.json        # Verified 243 -> 1,083 DOF Verlet & RCM-banded Cholesky scaling measurements
-│   ├── kresling_s3_branches.json           # Verified 3-story (48 DOFs8 branches5,120 samples279 RT) coverage measurements
+│   ├── kresling_s3_branches.json           # Verified 3-story (48 DOFs8 branches12,000 samples285 RTR-hat=1.046) coverage
 │   └── asymmetric_kresling.json            # Verified asymmetric ring-coupled 2-story Kresling entropic stabilization benchmark
 │
 ├── notebooks/
-│   └── manifold_chmc_colab.ipynb           # 12-cell interactive notebook (AST-verified) for local CPU or free Google Colab GPU
+│   └── manifold_chmc_colab.ipynb           # 14-cell interactive notebook (AST-verified) for local CPU or free Google Colab GPU
 │
 └── exports/                                # Fabrication templates1:1 print pack.stlHTMLsdeckposterOverleaf zip & figures
     ├── phase5_results.json                 # Full Kresling FE + Kresling IFT + Stent IFT + SVG/STL metadata & step histories
@@ -262,11 +262,11 @@ Run anytime with `.venv/bin/pytest -v -s` (strict `float64`):
   - [`docs/lab_log.md`](lab_log.md): Chronological scientific lab notebook recording every measured experimentbug auditoptimization speedupand pytest run with exact dates and zero fabricated numbers.
   - [`docs/PROJECT_SPEC.md`](PROJECT_SPEC.md): Original phased specification preserved for traceability.
 - **Archived Experimental JSONs (`docs/` & `exports/`):**
-  - [`docs/phase4_benchmarks.json`](phase4_benchmarks.json): Full converged `12 → 243` DOF scaling sweep (`8 × 1000``R-hat <= 1.017`)`10×`/`50×` matched-wall-time `RW-MCMC` check`scaling_120step_timing` baselineand `S=1`/`S=2` 9-method branch coverage.
-  - [`docs/penalty_sweep.json`](penalty_sweep.json): Converged penalty-matched `RW-MCMC` collapse (`k_pen = 1e4..1e10``R-hat = 1.030`) vs. `RATTLE-CHMC`.
+  - [`docs/phase4_benchmarks.json`](phase4_benchmarks.json): Full converged `12 → 243` DOF scaling sweep (`8 × 1000``R-hat <= 1.016`)`10×`/`50×` matched-wall-time `RW-MCMC` check`scaling_120step_timing` baselineand `S=1`/`S=2` 9-method branch coverage.
+  - [`docs/penalty_sweep.json`](penalty_sweep.json): Converged penalty-matched `RW-MCMC` collapse (`k_pen = 1e4..1e10``R-hat = 1.006`) vs. `RATTLE-CHMC`.
   - [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json): Exact Verlet (`243 → 507` DOFs) plus analytical sparse Gram + RCM-banded Cholesky scaling (`507 → 867 → 1,083` DOFs).
-  - [`docs/kresling_s3_branches.json`](kresling_s3_branches.json): 9-method branch coverage on the 3-story (`48`-DOF`8`-branch) Kresling tower (`PT-CHMC K=10`: `8/8``279` round trips across `5,120` cold samples).
-  - [`docs/asymmetric_kresling.json`](asymmetric_kresling.json): Asymmetric ring-coupled 2-story Kresling tower proving curved-manifold entropic stabilization (`TV = 0.070` vs. manifold Laplace).
+  - [`docs/kresling_s3_branches.json`](kresling_s3_branches.json): 9-method branch coverage on the 3-story (`48`-DOF`8`-branch) Kresling tower (`PT-CHMC K=12`: `8/8``285` round trips across `12,000` cold samplesconverged `R-hat = 1.046`).
+  - [`docs/asymmetric_kresling.json`](asymmetric_kresling.json): Asymmetric ring-coupled 2-story Kresling tower proving curved-manifold entropic stabilization (both directions converged `R-hat = 1.035 / 1.030``TV = 0.017` vs. manifold Laplace).
   - [`exports/phase5_results.json`](../exports/phase5_results.json)[`exports/stent_design_results.json`](../exports/stent_design_results.json)[`exports/contact_baseline_comparison.json`](../exports/contact_baseline_comparison.json)& [`exports/advanced_physics_results.json`](../exports/advanced_physics_results.json): Full per-iteration optimization tracesnon-tautological same-thick-physics evaluationshead-to-head quadratic vs. IPC contact sweepsIPC dry Coulomb friction hysteresis60-DOF NiTi thermal stent`S=2` sequential logicand SVG/STL export metadata.
 - **FabricationPresentation & Visualization Outputs (`exports/`):**
   - **5 printable `.svg` cardstock templates** (`max_length_error <= 1.33e-15`)**7-page 1:1 calibrated `cardstock_print_pack.pdf`****9 watertight `.stl` meshes** (all verified `is_watertight == True`)**6 interactive Plotly `.html` animations/viewers** (incl. `niti_thermal_stent_deployment.html`)**7 publication figures** (`exports/figures/fig1..fig7.{png,svg}`)**offline 16-slide HTML deck (`presentation_deck.html`)****48"×36" tri-fold ISEF poster (`poster_48x36.{pdf,png,svg}`)****Overleaf bundle (`paper_overleaf.zip`)**and **styled paper preview (`paper_preview.html`)**.
@@ -282,11 +282,11 @@ Run anytime with `.venv/bin/pytest -v -s` (strict `float64`):
 | **Phase 0/1 Spike (`miura_1x1`27 DOFs)** | `RATTLE-CHMC`: `ESS/s = 168.5` (`ESS=254.7`) vs. `RW-MCMC`: `51.7` (`ESS=33.7`) | `max\|c\| = 9.93e-12``max\|Jp\| = 4.80e-11` | `tests/test_kill_spike.py` |
 | **Phase 2 Exact Distance Kernels (200 trials)** | VF vs. SLSQP: `9.024e-13`; EE vs. 9-face KKT QP: `2.665e-15` | `check_grads` passed up to `96` DOFs (`stent_pl_4x2`) | `tests/test_phase2_contact_and_meshes.py` |
 | **Phase 3 Hausdorff Measure (Ellipse)** | `CHMC = 1.5683``PT = 1.5719` vs. exact `1.5589` (angle-unif `2.0000`) | `max\|c\| < 1e-6``max\|Jp\| < 1e-6` | `tests/test_phase3_parallel_tempering.py` |
-| **Converged Scaling (`12 → 243` DOFs)** | **`R-hat = 1.003–1.017`** (`RW`: `1.68–3.00`); `ESS_ref/s` **`4.6–15.4×`** & `ESJD/s` **`50–584×`** higher on all 7 sizes | `max\|c\| ≤ 1.0e-11` (`~9.6` orders tighter)`0` collisions | `docs/phase4_benchmarks.json` |
-| **Converged Penalty-Matched Collapse** | `RW` spread collapses **`15,778×`**`ESJD/s` **`8.11×10⁷×`** at `k=1e10` vs. `CHMC` (`R-hat = 1.030`) | `RW` drift `4.17e-5` still `4.2e6×` looser than CHMC | `docs/penalty_sweep.json` |
-| **RCM-Banded Sparse-Verlet (`507 → 1,083` DOFs)** | Overtakes dense `O(M³)` at `M = 806` (`1.18×`); **`1,083` DOFs (`734,761` pairs pruned `20.5×`): `146.0s` (`1.19×`)** | `acc = 0.981``max\|c\| = 1.45e-11``0` hits | `docs/high_dof_verlet_scaling.json` |
-| **9-Method Branch Discovery (`S=123`)** | **`PT-CHMC (DEO)`:** `2/2``4/4`**`8/8 (100%)`** (`5,120` cold samples on `S=3`) vs. `PT-RW-MCMC` `1/21/41/8` (`0` RT) & global `L-BFGS-B (R=64)` `2/23/44/8` (`42–52%` fail) | `123 / 90 / 279` round trips`max\|c\| ≤ 1.0e-11``0` hits | `docs/phase4_benchmarks.json``docs/kresling_s3_branches.json` |
-| **Asymmetric Coupled 2-Story Kresling** | Bidirectional `PT-CHMC` (`init DD R-hat = 1.036``init CC R-hat = 1.089``156/141` RT`TV_bidir = 0.139`) matches manifold Laplace (`TV = 0.070`)giving max-energy `CC` a `~2.6×` entropic boost overtaking `DD`/`DC` and rivaling minimum `CD` (`39.4%` vs `43.2%`) | Energy-only fails (`TV = 0.256`); `L-BFGS-B` misses `CD` (`90.6%` fail) | `docs/asymmetric_kresling.json` |
+| **Converged Scaling (`12 → 243` DOFs)** | **`R-hat = 1.002–1.016`** (`RW`: `1.68–3.00`); `ESJD/s` **`51.7–415.1×`** higher on all 7 sizes; `ESS_ref/s` **`3.0–19.4×`** higher on 6/7 (`6.2×` at `50×` matched `miura_1x1`) | `max\|c\| ≤ 1.6e-10` (`≤1e-11` on 6/7)`0` collisions | `docs/phase4_benchmarks.json` |
+| **Converged Penalty-Matched Collapse** | `RW` spread collapses **`14,247×`**`ESJD/s` **`8.52×10⁷×`** at `k=1e10` vs. `CHMC` (`R-hat = 1.006`) | `RW` drift `4.17e-5` still `4.18e6×` looser than CHMC | `docs/penalty_sweep.json` |
+| **RCM-Banded Sparse-Verlet (`507 → 1,083` DOFs)** | Overtakes dense `O(M³)` at `M = 806` (`1.29×`); **`1,083` DOFs (`734,761` pairs pruned `23.4×`): `123.1s` (`1.29×`)** | `acc = 0.975``max\|c\| = 1.98e-11``0` hits | `docs/high_dof_verlet_scaling.json` |
+| **9-Method Branch Discovery (`S=123`)** | **`PT-CHMC (DEO)`:** `2/2``4/4`**`8/8 (100%)`** (`12,000` cold samples**`R-hat = 1.046`** on `S=3`) vs. `PT-RW-MCMC` `1/21/41/8` (`0` RT) & global `L-BFGS-B (R=64)` `2/23/44/8` (`42–52%` fail) | `123 / 90 / 285` round trips`max\|c\| ≤ 1.0e-11``0` hits | `docs/phase4_benchmarks.json``docs/kresling_s3_branches.json` |
+| **Asymmetric Coupled 2-Story Kresling** | Converged bidirectional `PT-CHMC` (**`init DD R-hat = 1.035``init CC R-hat = 1.030`**`335/335` RT`TV_bidir = 0.048`) matches manifold Laplace to **`TV = 0.017`**giving max-energy `CC` a `2.55×` entropic boost (`36.1%` vs Laplace `37.0%`) overtaking `DD`/`DC` and rivaling minimum `CD` (`42.7%`) | Energy-only fails (`TV = 0.219`); `L-BFGS-B` misses `CD` (`90.6%` fail) | `docs/asymmetric_kresling.json` |
 | **Kresling Free-Energy Programming** | Independent validation `P_col: 0.618 → 0.852` (target `0.80`) | `min_d = 0.0910``max\|c\| = 1.00e-11``0` hits | `exports/phase5_results.json` |
 | **Kresling IFT + Same-Thick-Physics Eval** | Zero inverts (`+174.5°`); in identical `kappa=500` physics`theta_zero` gives `ΔU=+64.6` (loss `+2,088`) vs. `theta_IPC` `ΔU=-0.11` (`570×` tighterloss `-0.985`) | IFT vs. FD `max_err = 1.126e-08`; `max\|c\| ≤ 4.9e-15` | `exports/phase5_results.json` |
 | **60-DOF Stent IFT + Same-Thick-Physics Eval** | Zero crushes (`d=0.0000`); IPC+IFT crimps `-35.75%` area (`d=0.2462`); in identical `kappa=500` physics`theta_zero` wastes `2.04×` actuation & `4.62×` contact E | IFT vs. FD `max_err = 2.036e-10`; `max\|c\| ≤ 4.9e-14` | `exports/stent_design_results.json` |
@@ -334,7 +334,7 @@ Everything in the core computational research engine and all 7 extension/present
 - **Optional 3D-Printed Rigid Comparison:** Slice any of the 9 watertight `.stl` meshes in `exports/` (e.g. `stent_ift_finite.stl` vs. `stent_ift_zero.stl``kresling_finite_collapsed.stl` vs. `kresling_zero_collapsed.stl`) on a desktop FDM/SLA printer.
 
 ### Track 2 — Manuscript PDF Compilation & Presentation Assets (Ready to Use!)
-- **Overleaf 1-Click PDF:** Upload [`exports/paper_overleaf.zip`](../exports/paper_overleaf.zip) directly to Overleaf (`main.tex` + `figures/fig1..fig6.png`) and personalize the author/institution blockor open [`exports/paper_preview.html`](../exports/paper_preview.html) locally in any browser (`Cmd+P -> Save as PDF`).
+- **Overleaf 1-Click PDF:** Upload [`exports/paper_overleaf.zip`](../exports/paper_overleaf.zip) directly to Overleaf (`main.tex` + `figures/fig1..fig7.png`) and personalize the author/institution blockor open [`exports/paper_preview.html`](../exports/paper_preview.html) locally in any browser (`Cmd+P -> Save as PDF`).
 - **Slides & Poster:** Open [`exports/presentation_deck.html`](../exports/presentation_deck.html) (offline 16-slide HTML5 deck with keyboard nav & print-to-PDF) and send [`exports/poster_48x36.pdf`](../exports/poster_48x36.pdf) (48"×36" ISEF tri-fold poster) directly to a print shop.
 
 ### Track 3 — GPU Scaling Sweeps via Free Google Colab
@@ -343,17 +343,16 @@ Everything in the core computational research engine and all 7 extension/present
   - **4-story Kresling tower (`S = 4``60` DOFs`2^4 = 16` disconnected topological branches)** with `PT-CHMC (DEOK = 14)` to demonstrate exponential multi-stable discovery up to 16 states!
 
 ### Track 4 — Next-Generation Linear Algebra (`2,000–10,000+` DOFs)
-- Analytical sparse bar-gauge Gram assembly + Reverse Cuthill–McKee (RCM) pure-JAX banded $O(M b^2)$ Cholesky is **already implemented and verified to `1,083` DOFs** (`miura_9x9``1,014` constraints`bw = 60``734,761` pairs pruned `20.5×` in `146.0s``1.19×` faster than dense Cholesky`|c| = 1.45e-11``0` collisions).
+- Analytical sparse bar-gauge Gram assembly + Reverse Cuthill–McKee (RCM) pure-JAX banded $O(M b^2)$ Cholesky is **already implemented and verified to `1,083` DOFs** (`miura_9x9``1,014` constraints`bw = 60``734,761` pairs pruned `23.4×` in `123.1s``1.29×` faster than dense Cholesky`|c| = 1.98e-11``0` collisions).
 - **Next Upgrade Past `2,000+` DOFs:** Extend sparse analytical Gram assembly to arbitrary Eckart-frame cylindrical gauges and explore multigrid or domain-decomposition preconditioned Conjugate Gradients (`jax.scipy.sparse.linalg.cg`) to break below $O(M b^2)$ for ultra-fine 3D shells!
 
 ### Track 5 — Richer Constitutive Mechanics & Realistic Materials
-- **Dry Coulomb Panel Friction:** Add smooth IPC dissipative friction potentials (Li et al.2020 Sec. 6) for quasi-static loading/unloading hysteresis curves.
-- **Crease Plasticity & Fatigue:** Model permanent crease rest-angle drift in cardstock/polymers under cyclic snapping.
-- **Shape-Memory Alloy (NiTi / Nitinol) Stents:** Couple hinge rest angles $\phi_h^0(T)$ to body temperature $T$ (`20°C → 37°C`) so `manifold-chmc` directly inverse-designs thermally self-deploying biomedical stents with guaranteed arterial wall force and zero crimping self-intersection.
+- **Already Completed (`exports/advanced_physics_results.json`Figure 7):** Smooth IPC dry Coulomb panel friction hysteresis (`W_diss = 23.89` at `mu = 0.35``0.00` at `mu = 0`) and 60-DOF thermally actuated NiTi shape-memory stent (`20°C → 37°C``+56.0%` area expansionIFT `1.86e-10`).
+- **Remaining Frontier — Crease Plasticity & Fatigue:** Model permanent crease rest-angle drift and visco-plastic hysteresis in cardstock/polymers under cyclic snapping.
 
 ### Track 6 — Multi-Story Metamaterial LogicWaveguides & Multi-Ring Stents
-- **Programmable Multi-Story Kresling Mechanical Memory:** Extend `optimize_kresling_free_energy` and `optimize_kresling_thickness_ift` to `S = 23` towers with per-story rest angles $\theta = (\theta^{(1)}\dots\theta^{(S)})$ to engineer **sequential snapping order** (`DDD → CDD → CCD → CCC` at prescribed critical loads) for mechanical logic gates and shock-absorbing metamaterials.
-- **Multi-Ring `n_axial = 23` Waterbomb Stents:** Extend `optimize_stent_thickness_ift` to multi-ring stents with non-uniform axial crimping profiles (e.g.flared vessel anchoring ends).
+- **Already Completed (`S = 2` Sequential Logic):** 36-DOF `S = 2` multi-equilibrium + saddle-barrier KKT-IFT (`DD → CD` at `F_c1 = 0.242``CD → CC` at `F_c2 = 3.028``DC` suppressed `+0.872`aligned kinetic barriers `6.79 < 13.61`).
+- **Next Extensions:** Scale sequential logic optimization to `S = 34` Kresling mechanical-memory waveguides (`DDD → CDD → CCD → CCC`) and multi-ring `n_axial = 23` waterbomb stents with flared vessel-anchoring profiles.
 
 ### Track 7 — Optional Archival / Release Checklist (Only When User Decides)
 - Set explicit git identity (`git config user.name` / `user.email`) if publishing later.

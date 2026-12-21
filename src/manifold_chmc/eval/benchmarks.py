@@ -284,11 +284,13 @@ def check_self_intersections(
     if flat.shape[0] == 0:
         return float("inf"), 0
 
+    n_pairs = int(contact_pairs.vf_pairs.shape[0]) + int(contact_pairs.ee_pairs.shape[0])
+    eff_chunk = max(1, min(int(chunk_size), 2_000_000 // max(n_pairs, 1)))
     mind_fn = jax.jit(jax.vmap(lambda q: min_panel_distance(q, contact_pairs)))
     min_d = float("inf")
     n_hits = 0
-    for start in range(0, flat.shape[0], chunk_size):
-        batch = jnp.asarray(flat[start : start + chunk_size], dtype=jnp.float64)
+    for start in range(0, flat.shape[0], eff_chunk):
+        batch = jnp.asarray(flat[start : start + eff_chunk], dtype=jnp.float64)
         dists = np.asarray(mind_fn(batch))
         min_d = min(min_d, float(np.min(dists)))
         n_hits += int(np.sum(dists <= tol))

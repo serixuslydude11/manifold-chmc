@@ -81,9 +81,11 @@ def build_presentation_deck_html(
     scaling = m["p4"]["scaling"]
     ch_rows = [r for r in scaling if r["method"] == "RATTLE-CHMC"]
     rw_rows = [r for r in scaling if r["method"] == "RW-MCMC"]
+    min_rhat = min(r["rhat"] for r in ch_rows)
     max_rhat = max(r["rhat"] for r in ch_rows)
     esjd_ratios = [c["esjd_per_sec"] / r["esjd_per_sec"] for c, r in zip(ch_rows, rw_rows)]
     eref_ratios = [c["ess_ref_per_sec"] / r["ess_ref_per_sec"] for c, r in zip(ch_rows, rw_rows)]
+    eref_wins = [x for x in eref_ratios if x >= 1.0]
 
     pen_ch = m["pen"]["penalty_sweep"][0]
     pen_rw10 = m["pen"]["penalty_sweep"][-1]
@@ -206,8 +208,8 @@ def build_presentation_deck_html(
           <h2>4. Converged Scaling (12→243 DOFs) &amp; Penalty-Matched Collapse</h2>
           <img class="fig-img" src="{f1}" alt="Figure 1: Scaling and penalty collapse"/>
           <div class="takeaway-row">
-            <span><b>All 7 sizes converged:</b> R&#770; = 1.003–1.017 (RW: 1.68–3.00)</span>
-            <span><b>Fair exact-target wins:</b> {min(eref_ratios):.1f}–{max(eref_ratios):.1f}× ESS<sub>ref</sub>/s · {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s</span>
+            <span><b>All 7 sizes converged:</b> R&#770; = {min_rhat:.3f}–{max_rhat:.3f} (RW: 1.68–3.00)</span>
+            <span><b>Fair exact-target wins:</b> {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s (all 7) · {min(eref_wins):.1f}–{max(eref_wins):.1f}× ESS<sub>ref</sub>/s (6/7; 6.2× at 50× matched 27-DOF)</span>
             <span><b>Penalty collapse (k=10¹⁰):</b> {pen_spread:,.0f}× spread · {pen_esjd:.1e}× ESJD/s</span>
           </div>
         </section>""",
@@ -275,7 +277,7 @@ def build_presentation_deck_html(
           <h2>9. Extensions: Entropic Stabilization, Contact Baselines &amp; {top_dofs:,} DOFs</h2>
           <img class="fig-img" src="{f6}" alt="Figure 6: Scientific extensions"/>
           <div class="takeaway-row">
-            <span><b>Asymmetric 2-story Kresling:</b> PT-CHMC ({asym_pool}%) matches Laplace ({asym_lap}%, TV=0.070), proving entropic stabilization</span>
+            <span><b>Asymmetric 2-story Kresling:</b> PT-CHMC ({asym_pool}%) matches Laplace ({asym_lap}%, TV={asym['pooled_vs_laplace_tv_distance']:.3f}, R&#770;≤{max(asym['pt_chmc_from_deployed']['rhat_height'], asym['pt_chmc_from_highest']['rhat_height']):.3f})</span>
             <span><b>Quad vs. C² IPC:</b> IPC beats quadratic penalty sweep on Kresling stroke &amp; 26× safer hot PT-CHMC clearance</span>
             <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune)</span>
           </div>
@@ -492,8 +494,13 @@ def build_poster_48x36(
     scaling = m["p4"]["scaling"]
     ch_rows = [r for r in scaling if r["method"] == "RATTLE-CHMC"]
     rw_rows = [r for r in scaling if r["method"] == "RW-MCMC"]
+    min_rhat = min(r["rhat"] for r in ch_rows)
     max_rhat = max(r["rhat"] for r in ch_rows)
     esjd_ratios = [c["esjd_per_sec"] / r["esjd_per_sec"] for c, r in zip(ch_rows, rw_rows)]
+    eref_ratios = [c["ess_ref_per_sec"] / r["ess_ref_per_sec"] for c, r in zip(ch_rows, rw_rows)]
+    eref_wins = [x for x in eref_ratios if x >= 1.0]
+    pt_s3 = m["s3"]["branches_s3"][0]
+    s3_tot = sum(int(v) for v in pt_s3["branch_counts"].values())
     pen_ch = m["pen"]["penalty_sweep"][0]
     pen_rw10 = m["pen"]["penalty_sweep"][-1]
     pen_spread = pen_ch["obs_std"] / pen_rw10["obs_std"]
@@ -619,7 +626,7 @@ def build_poster_48x36(
         f"    M ≈ 800, scaling to {top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr, {(top_sp['total_vf_pairs']+top_sp['total_ee_pairs'])//1000:,}k pairs).\n\n"
         "Non-Reversible DEO Parallel Tempering (PT-CHMC):\n"
         "  Alternating even/odd swaps give ballistic O(K) round-trip rates\n"
-        "  (123 / 90 / 279 RT) and uncover curved-manifold entropic\n"
+        f"  (123 / 90 / {pt_s3['round_trips']} RT) and uncover curved-manifold entropic\n"
         "  stabilization on coupled asymmetric Kresling towers."
     )
     ax.text(0.85, 11.5, t3, fontsize=8.9, color="#1D2733", va="top", linespacing=1.33, zorder=4)
@@ -630,8 +637,8 @@ def build_poster_48x36(
     _place_img(figs_dir / "fig5_verlet_scaling_and_s3_tower.png", 24.05, 24.35, 11.40, 5.55)
     ax.text(
         24.0, 23.80,
-        f"Converged 12→243 DOFs (R-hat = 1.003–1.017): 4.6–15.4× higher ESS_ref/s & {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× higher ESJD/s vs RW-MCMC\n"
-        f"3-Story Kresling (48 DOFs): PT-CHMC visits 8/8 (279 RT, 5,120 cold samples) vs 1/8 PT-RW & 4/8 Global L-BFGS-B (R=64)",
+        f"Converged 12→243 DOFs (R-hat = {min_rhat:.3f}–{max_rhat:.3f}): {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s (all 7) & {min(eref_wins):.1f}–{max(eref_wins):.1f}× ESS_ref/s (6/7; 6.2× matched 50×)\n"
+        f"3-Story Kresling (48 DOFs): PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, {s3_tot:,} cold samples, R-hat={pt_s3['rhat_height']:.3f}) vs 1/8 PT-RW & 4/8 L-BFGS-B",
         fontsize=8.3, color="#1E3A5F", ha="center", va="center", fontweight="bold", linespacing=1.35, zorder=4,
     )
 
