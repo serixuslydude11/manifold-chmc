@@ -1,11 +1,12 @@
 """Generate ready-to-present & ready-to-print deliverables from verified JSON & figure assets.
 
 Produces:
-  1. ``exports/presentation_deck.html`` — Self-contained 15-slide (12 main + 3 Q&A) interactive
-     HTML5 presentation deck with embedded Figures 1-6 and clean PDF print styles.
+  1. ``exports/presentation_deck.html`` — Self-contained 16-slide (13 main + 3 Q&A) interactive
+     HTML5 presentation deck with embedded Figures 1-7 and clean PDF print styles.
   2. ``exports/poster_48x36.{pdf,png,svg}`` — Tri-fold 48" x 36" ISEF scientific poster board.
   3. ``exports/paper_overleaf.zip`` — One-click Overleaf upload bundle (paper.tex + figures/).
   4. ``exports/paper_preview.html`` — Standalone styled academic HTML preview of docs/paper.md.
+  5. Formatted vector PDFs for every readable Markdown document + presentation deck via headless Chrome + KaTeX.
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ import html
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 from typing import Dict, List, Tuple
 import zipfile
 
@@ -431,10 +435,13 @@ def build_presentation_deck_html(
   .nav button:hover {{ background: var(--blue); }}
   .prog {{ position: fixed; bottom: 44px; left: 0; height: 3px; background: var(--sky); transition: width 0.2s; }}
   @media print {{
+    @page {{ size: 11in 6.8in; margin: 0; }}
+    * {{ -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }}
     body {{ background: #fff; overflow: visible; }}
     .nav, .prog {{ display: none; }}
     .deck {{ display: block; height: auto; padding: 0; }}
-    .slide {{ display: flex !important; width: 11in; height: 6.8in; max-width: none; max-height: none; box-shadow: none; border-radius: 0; page-break-after: always; margin: 0 auto; }}
+    .slide {{ display: flex !important; width: 11in; height: 6.8in; max-width: none; max-height: none; box-shadow: none; border-radius: 0; page-break-after: always; break-after: page; margin: 0; }}
+    .slide:last-child {{ page-break-after: auto; break-after: auto; }}
   }}
 </style>
 </head>
@@ -735,168 +742,608 @@ def build_overleaf_bundle_zip(
     return out
 
 
-def build_paper_preview_html(
-    out_path: str | Path = "exports/paper_preview.html",
+def render_markdown_to_html(
+    md_path: str | Path,
+    out_path: str | Path,
     repo_root: str | Path = ".",
+    title: str | None = None,
+    academic_serif: bool = False,
+    use_katex_cdn: bool = True,
 ) -> Path:
-    """Render docs/paper.md into a styled, offline, print-to-PDF academic HTML preview."""
-    root = Path(repo_root)
-    md = (root / "docs/paper.md").read_text(encoding="utf-8")
-    figs_dir = root / "exports/figures"
+    """Render any repository Markdown document into publication-grade print-ready HTML.
 
-    # Minimal clean Markdown -> HTML converter (handles headings, tables, images, lists, code, bold/italic)
-    lines = md.splitlines()
-    html_parts: List[str] = []
-    in_ul = False
-    in_ol = False
-    in_table = False
+    Handles YAML frontmatter, fenced code blocks, single- and multi-line ``$$...$$``
+    display math, inline ``$...$`` math (immune to currency ``$0``/``$1`` and escaped
+    ``\\$``), inline ``code``, blockquotes, checkboxes, nested lists, aligned tables
+    with automatic print fit-to-width scaling, and base64-embedded relative images.
+    """
+    md_file = Path(md_path).resolve()
+    root = Path(repo_root).resolve()
+    md_text = md_file.read_text(encoding="utf-8")
+    lines = md_text.splitlines()
+
+    subtitle_meta = ""
+    i = 0
+    if lines and lines[0].strip() == "---":
+        fm_end = -1
+        for k in range(1, min(len(lines), 20)):
+            if lines[k].strip() == "---":
+                fm_end = k
+                break
+        if fm_end > 0:
+            for fl in lines[1:fm_end]:
+                if fl.lower().startswith("description:"):
+                    subtitle_meta = fl.split(":", 1)[1].strip()
+            i = fm_end + 1
 
     def _inline(text: str) -> str:
-        t = html.escape(text)
-        t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
-        t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
-        t = re.sub(r"\*([^*]+)\*", r"<i>\1</i>", t)
-        t = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', t)
-        t = t.replace(r"\$", "$")
-        return t
+        tokens: List[str] = []
 
-    def _close_lists():
-        nonlocal in_ul, in_ol
-        if in_ul:
-            html_parts.append("</ul>")
-            in_ul = False
-        if in_ol:
-            html_parts.append("</ol>")
-            in_ol = False
+        def _stash(raw_html: str) -> str:
+            idx = len(tokens)
+            tokens.append(raw_html)
+            return f"\x00TOK{idx}\x00"
 
-    i = 0
+        # 1. Protect inline code spans first so $, *, _ inside backticks stay untouched
+        s = re.sub(r"`([^`]+)`", lambda m: _stash(f"<code>{html.escape(m.group(1))}</code>"), text)
+
+        # 2. Protect escaped literal dollar signs (\$ -> $) and escaped asterisks (\* -> *)
+        s = re.sub(r"\\\$", lambda _: _stash('<span class="no-math">$</span>'), s)
+        s = re.sub(r"\\\*", lambda _: _stash("*"), s)
+
+        # 3. Protect inline LaTeX math ($...$ without leading/trailing whitespace or currency prose)
+        def _repl_math(m: re.Match) -> str:
+            inner = m.group(1)
+            if re.match(r"^\d[\d,.]*[-–\s]+[A-Za-z]{3,}", inner):
+                return m.group(0)
+            return _stash(f'<span class="k-math">{html.escape(inner)}</span>')
+
+        s = re.sub(r"\$(?!\s)([^$\n]+?)(?<!\s)\$", _repl_math, s)
+
+        # 4. Protect markdown links [label](href)
+        def _repl_link(m: re.Match) -> str:
+            lbl_h = html.escape(m.group(1))
+            lbl_h = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", lbl_h)
+            lbl_h = re.sub(r"\*([^*]+)\*", r"<i>\1</i>", lbl_h)
+            return _stash(f'<a href="{html.escape(m.group(2))}">{lbl_h}</a>')
+
+        s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _repl_link, s)
+
+        # 5. Escape remaining plain prose and apply bold/italic/strikethrough
+        s = html.escape(s)
+        s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
+        s = re.sub(r"\*([^*\n]+)\*", r"<i>\1</i>", s)
+        s = re.sub(r"~~([^~]+)~~", r"<del>\1</del>", s)
+        s = s.replace(r"\|", "|")
+
+        # 6. Restore protected tokens (including links wrapping inline code)
+        for _ in range(3):
+            if "\x00TOK" not in s:
+                break
+            s = re.sub(r"\x00TOK(\d+)\x00", lambda m: tokens[int(m.group(1))], s)
+        return s
+
+    def _split_table_row(row: str) -> List[str]:
+        inner = row.strip()
+        if inner.startswith("|"):
+            inner = inner[1:]
+        if inner.endswith("|"):
+            inner = inner[:-1]
+        return [c.strip() for c in re.split(r"(?<!\\)\|", inner)]
+
+    def _is_table_sep(row: str) -> bool:
+        s = row.strip()
+        if not (s.startswith("|") and s.endswith("|")):
+            return False
+        cells = _split_table_row(s)
+        return bool(cells) and all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells)
+
+    def _parse_table_aligns(row: str) -> List[str]:
+        aligns = []
+        for c in _split_table_row(row):
+            c = c.replace(" ", "")
+            if c.startswith(":") and c.endswith(":"):
+                aligns.append("center")
+            elif c.endswith(":"):
+                aligns.append("right")
+            else:
+                aligns.append("left")
+        return aligns
+
+    def _resolve_img(rel: str) -> str:
+        cand = (md_file.parent / rel).resolve()
+        if cand.exists() and cand.is_file():
+            return _img_data_uri(cand)
+        cand2 = (root / "exports/figures" / Path(rel).name).resolve()
+        if cand2.exists() and cand2.is_file():
+            return _img_data_uri(cand2)
+        return rel
+
+    html_parts: List[str] = []
+    if subtitle_meta:
+        html_parts.append(f'<div class="meta-banner">{_inline(subtitle_meta)}</div>')
+
+    list_stack: List[Tuple[str, int]] = []
+    in_table = False
+    table_aligns: List[str] = []
+    para_buf: List[str] = []
+    quote_buf: List[str] = []
+
+    def _flush_para():
+        if para_buf:
+            html_parts.append(f"<p>{_inline(' '.join(para_buf))}</p>")
+            para_buf.clear()
+
+    def _flush_quote():
+        if quote_buf:
+            html_parts.append(f"<blockquote>{_inline(' '.join(quote_buf))}</blockquote>")
+            quote_buf.clear()
+
+    def _close_lists(min_indent: int = -1):
+        while list_stack and list_stack[-1][1] >= min_indent:
+            tag, _ = list_stack.pop()
+            html_parts.append(f"</{tag}>")
+
+    def _close_table():
+        nonlocal in_table, table_aligns
+        if in_table:
+            html_parts.append("</tbody></table></div>")
+            in_table = False
+            table_aligns = []
+
+    doc_title = title or md_file.stem.replace("_", " ").title()
+
     while i < len(lines):
-        ln = lines[i]
-        stripped = ln.strip()
+        raw = lines[i]
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip(" "))
+
+        if stripped.startswith("```"):
+            _flush_para()
+            _flush_quote()
+            _close_lists()
+            _close_table()
+            lang = stripped[3:].strip()
+            code_lines: List[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            i += 1
+            cls = f' class="lang-{html.escape(lang)}"' if lang else ""
+            html_parts.append(f"<pre><code{cls}>{html.escape(chr(10).join(code_lines))}</code></pre>")
+            continue
+
+        if stripped.startswith("$$"):
+            _flush_para()
+            _flush_quote()
+            _close_lists()
+            _close_table()
+            if stripped.endswith("$$") and len(stripped) > 4:
+                eq = stripped[2:-2].strip()
+                i += 1
+            else:
+                eq_lines = [stripped[2:]] if len(stripped) > 2 else []
+                i += 1
+                while i < len(lines):
+                    cur_s = lines[i].strip()
+                    if cur_s.endswith("$$"):
+                        if len(cur_s) > 2:
+                            eq_lines.append(cur_s[:-2])
+                        i += 1
+                        break
+                    eq_lines.append(lines[i])
+                    i += 1
+                eq = "\n".join(eq_lines).strip()
+            html_parts.append(f'<div class="k-display">{html.escape(eq)}</div>')
+            continue
 
         if not stripped:
+            _flush_para()
+            _flush_quote()
+            _close_table()
             _close_lists()
-            if in_table:
-                html_parts.append("</tbody></table></div>")
-                in_table = False
             i += 1
             continue
 
-        if stripped == "---":
+        if stripped in ("---", "***", "___"):
+            _flush_para()
+            _flush_quote()
+            _close_table()
             _close_lists()
             html_parts.append("<hr/>")
             i += 1
             continue
 
-        # Image line ![alt](../exports/figures/figX.png)
+        if stripped.startswith(">"):
+            _flush_para()
+            _close_table()
+            _close_lists()
+            qtxt = stripped[1:].strip()
+            if qtxt:
+                quote_buf.append(qtxt)
+            i += 1
+            continue
+        else:
+            _flush_quote()
+
         img_m = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)$", stripped)
         if img_m:
+            _flush_para()
+            _close_table()
             _close_lists()
-            alt, rel = img_m.group(1), img_m.group(2)
-            fname = Path(rel).name
-            fp = figs_dir / fname
-            src = _img_data_uri(fp) if fp.exists() else rel
-            html_parts.append(f'<figure><img src="{src}" alt="{html.escape(alt)}"/></figure>')
+            src = _resolve_img(img_m.group(2))
+            html_parts.append(f'<figure><img src="{src}" alt="{html.escape(img_m.group(1))}"/></figure>')
             i += 1
             continue
 
-        # Headings
         hm = re.match(r"^(#{1,4})\s+(.*)$", stripped)
         if hm:
+            _flush_para()
+            _close_table()
             _close_lists()
             lvl = len(hm.group(1))
+            if lvl == 1 and title is None:
+                doc_title = re.sub(r"[`*_]", "", hm.group(2)).replace(r"\$", "$")
             html_parts.append(f"<h{lvl}>{_inline(hm.group(2))}</h{lvl}>")
             i += 1
             continue
 
-        # Display math $$...$$
-        if stripped.startswith("$$") and stripped.endswith("$$") and len(stripped) > 4:
-            _close_lists()
-            html_parts.append(f'<div class="eq-block">{html.escape(stripped[2:-2].strip())}</div>')
-            i += 1
-            continue
-
-        # Markdown table
         if stripped.startswith("|") and stripped.endswith("|"):
+            _flush_para()
             _close_lists()
-            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            cells = _split_table_row(stripped)
             if not in_table:
-                html_parts.append('<div class="tbl-wrap"><table><thead><tr>' + "".join(f"<th>{_inline(c)}</th>" for c in cells) + "</tr></thead><tbody>")
+                if i + 1 < len(lines) and _is_table_sep(lines[i + 1]):
+                    table_aligns = _parse_table_aligns(lines[i + 1])
+                    i += 1
+                else:
+                    table_aligns = ["left"] * len(cells)
+                th_cells = [
+                    f'<th style="text-align:{table_aligns[idx_c] if idx_c < len(table_aligns) else "left"}">{_inline(c.replace(chr(92) + "|", "|"))}</th>'
+                    for idx_c, c in enumerate(cells)
+                ]
+                html_parts.append('<div class="tbl-wrap"><table><thead><tr>' + "".join(th_cells) + "</tr></thead><tbody>")
                 in_table = True
-                if i + 1 < len(lines) and set(lines[i + 1].replace("|", "").replace(":", "").replace("-", "").strip()) == set():
-                    i += 2
-                    continue
             else:
-                html_parts.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells) + "</tr>")
+                if not _is_table_sep(stripped):
+                    td_cells = [
+                        f'<td style="text-align:{table_aligns[idx_c] if idx_c < len(table_aligns) else "left"}">{_inline(c.replace(chr(92) + "|", "|"))}</td>'
+                        for idx_c, c in enumerate(cells)
+                    ]
+                    html_parts.append("<tr>" + "".join(td_cells) + "</tr>")
             i += 1
             continue
-        elif in_table:
-            html_parts.append("</tbody></table></div>")
-            in_table = False
+        else:
+            _close_table()
 
-        # Bullet / numbered lists
-        if stripped.startswith("- "):
-            if in_ol:
-                html_parts.append("</ol>")
-                in_ol = False
-            if not in_ul:
-                html_parts.append("<ul>")
-                in_ul = True
-            html_parts.append(f"<li>{_inline(stripped[2:])}</li>")
+        ul_m = re.match(r"^[-*+]\s+(.*)$", stripped)
+        ol_m = re.match(r"^(\d+)\.\s+(.*)$", stripped)
+        if ul_m or ol_m:
+            _flush_para()
+            tag = "ul" if ul_m else "ol"
+            item_txt = ul_m.group(1) if ul_m else ol_m.group(2)
+            while i + 1 < len(lines):
+                nxt = lines[i + 1]
+                nxt_s = nxt.strip()
+                nxt_ind = len(nxt) - len(nxt.lstrip(" "))
+                if (
+                    nxt_s
+                    and nxt_ind >= indent + 2
+                    and not re.match(r"^([-*+]|\d+\.)\s+", nxt_s)
+                    and not nxt_s.startswith(("```", "|", ">", "#", "$$"))
+                ):
+                    item_txt += " " + nxt_s
+                    i += 1
+                else:
+                    break
+            while list_stack and (
+                list_stack[-1][1] > indent or (list_stack[-1][1] == indent and list_stack[-1][0] != tag)
+            ):
+                old_t, _ = list_stack.pop()
+                html_parts.append(f"</{old_t}>")
+            if not list_stack or list_stack[-1][1] < indent:
+                html_parts.append(f"<{tag}>")
+                list_stack.append((tag, indent))
+            cb_open = re.match(r"^\[ \]\s+(.*)$", item_txt)
+            cb_done = re.match(r"^\[[xX]\]\s+(.*)$", item_txt)
+            if cb_open:
+                html_parts.append(f'<li class="chk"><span class="box">&#9744;</span> {_inline(cb_open.group(1))}</li>')
+            elif cb_done:
+                html_parts.append(f'<li class="chk"><span class="box">&#9745;</span> {_inline(cb_done.group(1))}</li>')
+            else:
+                html_parts.append(f"<li>{_inline(item_txt)}</li>")
             i += 1
             continue
 
-        olm = re.match(r"^\d+\.\s+(.*)$", stripped)
-        if olm:
-            if in_ul:
-                html_parts.append("</ul>")
-                in_ul = False
-            if not in_ol:
-                html_parts.append("<ol>")
-                in_ol = True
-            html_parts.append(f"<li>{_inline(olm.group(1))}</li>")
+        if (
+            html_parts
+            and html_parts[-1].startswith("<figure>")
+            and stripped.startswith("*")
+            and stripped.endswith("*")
+            and not stripped.startswith("**")
+        ):
+            html_parts.append(f'<p class="figcaption">{_inline(stripped[1:-1])}</p>')
             i += 1
             continue
 
         _close_lists()
-        html_parts.append(f"<p>{_inline(stripped)}</p>")
+        para_buf.append(stripped)
         i += 1
 
+    _flush_para()
+    _flush_quote()
+    _close_table()
     _close_lists()
-    if in_table:
-        html_parts.append("</tbody></table></div>")
 
+    katex_head = ""
+    katex_script = ""
+    if use_katex_cdn:
+        katex_head = (
+            '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"/>\n'
+            '<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>\n'
+        )
+        katex_script = """
+<script>
+(function() {
+  function renderAll() {
+    if (typeof katex !== 'undefined') {
+      document.querySelectorAll('.k-display').forEach(function(el) {
+        katex.render(el.textContent, el, {displayMode: true, throwOnError: false, strict: false});
+      });
+      document.querySelectorAll('.k-math').forEach(function(el) {
+        katex.render(el.textContent, el, {displayMode: false, throwOnError: false, strict: false});
+      });
+    }
+    document.querySelectorAll('.tbl-wrap').forEach(function(wrap) {
+      var tbl = wrap.querySelector('table');
+      if (!tbl) return;
+      var avail = wrap.clientWidth || 680;
+      if (tbl.scrollWidth > avail + 2) {
+        var scale = Math.max(0.50, avail / tbl.scrollWidth);
+        tbl.style.zoom = scale.toFixed(3);
+      }
+    });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderAll);
+  } else {
+    renderAll();
+  }
+})();
+</script>
+"""
+
+    font_body = 'Georgia, "Times New Roman", serif' if academic_serif else '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
     page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>manifold-chmc — Paper Preview</title>
-<style>
-  body {{ font-family: Georgia, "Times New Roman", serif; max-width: 960px; margin: 32px auto; padding: 0 28px 60px; color: #1b222c; line-height: 1.62; background: #fff; }}
-  h1 {{ font-size: 1.75rem; line-height: 1.25; color: #0e2944; margin-bottom: 10px; }}
-  h2 {{ font-size: 1.32rem; color: #0e2944; border-bottom: 1.5px solid #cbd7e6; padding-bottom: 4px; margin-top: 28px; }}
-  h3 {{ font-size: 1.08rem; color: #123c66; margin-top: 20px; }}
-  code {{ font-family: Menlo, Consolas, monospace; font-size: 0.86em; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }}
-  figure {{ margin: 18px 0 8px; text-align: center; }}
-  figure img {{ max-width: 100%; border: 1px solid #e2e8f0; border-radius: 4px; }}
-  .eq-block {{ background: #f8fafc; border-left: 3px solid #0072B2; padding: 10px 14px; font-family: Menlo, monospace; font-size: 0.86em; overflow-x: auto; margin: 12px 0; }}
-  .tbl-wrap {{ overflow-x: auto; margin: 14px 0; }}
-  table {{ width: 100%; border-collapse: collapse; font-family: -apple-system, sans-serif; font-size: 0.78rem; }}
-  th, td {{ border-bottom: 1px solid #d9e2ec; padding: 5px 7px; text-align: left; white-space: nowrap; }}
-  th {{ background: #edf3f9; color: #0e2944; }}
-  hr {{ border: none; border-top: 1px solid #dce4ee; margin: 22px 0; }}
-  @media print {{ body {{ max-width: none; margin: 0; font-size: 10pt; }} figure {{ page-break-inside: avoid; }} }}
+<title>{html.escape(doc_title)}</title>
+{katex_head}<style>
+  @page {{
+    size: letter;
+    margin: 0.58in 0.58in 0.68in 0.58in;
+    @bottom-center {{
+      content: "Page " counter(page) " of " counter(pages);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 8pt;
+      color: #64748b;
+    }}
+  }}
+  * {{ box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+  body {{
+    font-family: {font_body};
+    max-width: 820px;
+    margin: 24px auto;
+    padding: 0 22px 40px;
+    color: #1b222c;
+    font-size: 10.2pt;
+    line-height: 1.56;
+    background: #ffffff;
+  }}
+  .meta-banner {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 8.6pt;
+    color: #334e68;
+    background: #f0f6fc;
+    border-left: 3px solid #0072B2;
+    padding: 7px 12px;
+    border-radius: 4px;
+    margin-bottom: 14px;
+  }}
+  h1 {{
+    font-size: 1.65rem;
+    line-height: 1.24;
+    color: #0e2944;
+    margin: 0 0 10px;
+    border-bottom: 2px solid #0072B2;
+    padding-bottom: 7px;
+    break-after: avoid;
+  }}
+  h2 {{
+    font-size: 1.22rem;
+    color: #0e2944;
+    border-bottom: 1.2px solid #cbd7e6;
+    padding-bottom: 4px;
+    margin: 22px 0 8px;
+    break-after: avoid;
+  }}
+  h3 {{ font-size: 1.04rem; color: #123c66; margin: 16px 0 6px; break-after: avoid; }}
+  h4 {{ font-size: 0.96rem; color: #1e4e79; margin: 12px 0 4px; break-after: avoid; }}
+  p {{ margin: 6px 0 9px; }}
+  a {{ color: #0c4a7a; text-decoration: none; font-weight: 500; }}
+  code {{
+    font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 0.84em;
+    background: #f1f5f9;
+    color: #0f2942;
+    padding: 1px 4px;
+    border-radius: 3px;
+  }}
+  pre {{
+    background: #f8fafc;
+    border: 1px solid #d9e2ec;
+    border-left: 3.5px solid #0e2944;
+    border-radius: 5px;
+    padding: 10px 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-x: visible;
+    font-size: 7.4pt;
+    line-height: 1.38;
+    margin: 10px 0 12px;
+    break-inside: avoid;
+  }}
+  pre code {{ background: transparent; padding: 0; font-size: inherit; color: #102a43; }}
+  blockquote {{
+    background: #f3f8fd;
+    border-left: 3.5px solid #0072B2;
+    margin: 10px 0 12px;
+    padding: 8px 14px;
+    border-radius: 0 5px 5px 0;
+    color: #1e3a5f;
+    break-inside: avoid;
+  }}
+  ul, ol {{ margin: 5px 0 9px; padding-left: 20px; }}
+  li {{ margin-bottom: 4px; }}
+  li.chk {{ list-style: none; margin-left: -18px; }}
+  .box {{ font-size: 1.05em; color: #0072B2; margin-right: 4px; }}
+  figure {{ margin: 14px 0 6px; text-align: center; break-inside: avoid; }}
+  figure img {{ max-width: 100%; max-height: 6.8in; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 4px; }}
+  .figcaption {{ font-size: 8.6pt; color: #334e68; font-style: italic; margin: 2px 12px 14px; line-height: 1.44; }}
+  .k-display {{
+    background: #f8fafc;
+    border-left: 3px solid #0072B2;
+    padding: 8px 14px;
+    margin: 10px 0;
+    text-align: center;
+    overflow-x: auto;
+    break-inside: avoid;
+  }}
+  .katex {{ font-size: 1.02em; }}
+  .tbl-wrap {{ width: 100%; margin: 10px 0 14px; overflow: hidden; }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    font-size: 7.7pt;
+    line-height: 1.32;
+  }}
+  thead {{ display: table-header-group; }}
+  tr {{ break-inside: avoid; }}
+  th, td {{ border-bottom: 1px solid #d9e2ec; padding: 4px 5px; vertical-align: top; }}
+  td code, th code {{ white-space: nowrap; font-size: 0.88em; }}
+  th {{ background: #edf3f9; color: #0e2944; font-weight: 700; border-top: 1.5px solid #0e2944; border-bottom: 1.5px solid #9fb3c8; }}
+  tbody tr:nth-child(even) {{ background: #fafcff; }}
+  hr {{ border: none; border-top: 1px solid #dce4ee; margin: 16px 0; }}
+  @media print {{
+    body {{ max-width: none; margin: 0; padding: 0; font-size: 9.6pt; }}
+    .tbl-wrap {{ width: 7.34in; }}
+  }}
 </style>
 </head>
 <body>
 {''.join(html_parts)}
-</body>
+{katex_script}</body>
 </html>
 """
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     return out
+
+
+def build_paper_preview_html(
+    out_path: str | Path = "exports/paper_preview.html",
+    repo_root: str | Path = ".",
+) -> Path:
+    """Render docs/paper.md into a styled, print-to-PDF academic HTML preview."""
+    root = Path(repo_root)
+    return render_markdown_to_html(
+        root / "docs/paper.md",
+        out_path=out_path,
+        repo_root=root,
+        title="manifold-chmc — Research Paper",
+        academic_serif=True,
+        use_katex_cdn=True,
+    )
+
+
+def _find_chrome_binary() -> str:
+    candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        shutil.which("google-chrome") or "",
+        shutil.which("chromium") or "",
+    ]
+    for c in candidates:
+        if c and Path(c).exists():
+            return c
+    raise RuntimeError("No headless Chromium/Chrome binary found for PDF rendering.")
+
+
+def render_html_to_pdf(
+    html_path: str | Path,
+    pdf_path: str | Path,
+    chrome_bin: str | None = None,
+    virtual_time_budget_ms: int = 10000,
+) -> Path:
+    """Render a local HTML file to a vector PDF via headless Chrome (with KaTeX math)."""
+    chrome = chrome_bin or _find_chrome_binary()
+    src = Path(html_path).resolve()
+    dst = Path(pdf_path).resolve()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        chrome,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-pdf-header-footer",
+        f"--virtual-time-budget={int(virtual_time_budget_ms)}",
+        f"--print-to-pdf={dst}",
+        src.as_uri(),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    if proc.returncode != 0 or not dst.exists() or dst.stat().st_size < 1024:
+        raise RuntimeError(
+            f"Chrome PDF export failed for {src.name} (rc={proc.returncode}): {proc.stderr[-400:]}"
+        )
+    return dst
+
+
+def export_all_readable_pdfs(repo_root: str | Path = ".") -> Dict[str, Path]:
+    """Export every readable Markdown document (and HTML slide deck) to formatted PDFs."""
+    root = Path(repo_root).resolve()
+    chrome = _find_chrome_binary()
+    md_targets = [
+        ("README", root / "README.md", root / "README.pdf", False),
+        ("paper", root / "docs/paper.md", root / "docs/paper.pdf", True),
+        ("complete_guide", root / "docs/complete_guide.md", root / "docs/complete_guide.pdf", False),
+        ("presentation_and_qa", root / "docs/presentation_and_qa.md", root / "docs/presentation_and_qa.pdf", False),
+        ("physical_fold_test_checklist", root / "docs/physical_fold_test_checklist.md", root / "docs/physical_fold_test_checklist.pdf", False),
+        ("lab_log", root / "docs/lab_log.md", root / "docs/lab_log.pdf", False),
+        ("PROJECT_SPEC", root / "docs/PROJECT_SPEC.md", root / "docs/PROJECT_SPEC.pdf", False),
+    ]
+    outputs: Dict[str, Path] = {}
+    with tempfile.TemporaryDirectory(prefix="mchmc_pdf_") as td:
+        td_p = Path(td)
+        for key, md_p, pdf_p, is_serif in md_targets:
+            if not md_p.exists():
+                continue
+            tmp_html = td_p / f"{key}.html"
+            render_markdown_to_html(
+                md_p, tmp_html, repo_root=root, academic_serif=is_serif, use_katex_cdn=True
+            )
+            render_html_to_pdf(tmp_html, pdf_p, chrome_bin=chrome)
+            outputs[f"{key}_pdf"] = pdf_p
+
+    deck_html = root / "exports/presentation_deck.html"
+    if deck_html.exists():
+        deck_pdf = root / "exports/presentation_deck.pdf"
+        render_html_to_pdf(deck_html, deck_pdf, chrome_bin=chrome, virtual_time_budget_ms=5000)
+        outputs["presentation_deck_pdf"] = deck_pdf
+    return outputs
 
 
 def generate_all_deliverables(
@@ -940,7 +1387,10 @@ if __name__ == "__main__":
     parser.add_argument("--repo-root", type=str, default=".")
     parser.add_argument("--author", type=str, default=None, help="Optional author name for deck, poster & Overleaf tex.")
     parser.add_argument("--affiliation", type=str, default=None, help="Optional school/lab/advisor line.")
+    parser.add_argument("--pdfs", action="store_true", help="Also render all readable Markdown docs & slide deck to PDFs.")
     cli = parser.parse_args()
     outs = generate_all_deliverables(cli.repo_root, author=cli.author, affiliation=cli.affiliation)
+    if cli.pdfs:
+        outs.update(export_all_readable_pdfs(cli.repo_root))
     for k, p in outs.items():
         print(f"Saved {k}: {p} ({p.stat().st_size:,} B)")

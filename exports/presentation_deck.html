@@ -51,10 +51,13 @@
   .nav button:hover { background: var(--blue); }
   .prog { position: fixed; bottom: 44px; left: 0; height: 3px; background: var(--sky); transition: width 0.2s; }
   @media print {
+    @page { size: 11in 6.8in; margin: 0; }
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { background: #fff; overflow: visible; }
     .nav, .prog { display: none; }
     .deck { display: block; height: auto; padding: 0; }
-    .slide { display: flex !important; width: 11in; height: 6.8in; max-width: none; max-height: none; box-shadow: none; border-radius: 0; page-break-after: always; margin: 0 auto; }
+    .slide { display: flex !important; width: 11in; height: 6.8in; max-width: none; max-height: none; box-shadow: none; border-radius: 0; page-break-after: always; break-after: page; margin: 0; }
+    .slide:last-child { page-break-after: auto; break-after: auto; }
   }
 </style>
 </head>
