@@ -338,7 +338,7 @@ Everything in the core computational research engine and all 7 extension/present
 - **Optional 3D-Printed Rigid Comparison:** Slice any of the 9 watertight `.stl` meshes in `exports/` (e.g. `stent_ift_finite.stl` vs. `stent_ift_zero.stl``kresling_finite_collapsed.stl` vs. `kresling_zero_collapsed.stl`) on a desktop FDM/SLA printer.
 
 ### Track 2 — Manuscript PDF Compilation & Presentation Assets (Ready to Use!)
-- **Overleaf 1-Click PDF:** Upload [`exports/paper_overleaf.zip`](../exports/paper_overleaf.zip) directly to Overleaf (`main.tex` + `figures/fig1..fig7.png`) and personalize the author/institution blockor open [`exports/paper_preview.html`](../exports/paper_preview.html) locally in any browser (`Cmd+P -> Save as PDF`).
+- **Overleaf 1-Click PDF:** Upload [`exports/paper_overleaf.zip`](../exports/paper_overleaf.zip) directly to Overleaf (`main.tex` + `figures/fig1..fig7.png`); the author block already has your name and schoolor open [`exports/paper_preview.html`](../exports/paper_preview.html) locally in any browser (`Cmd+P -> Save as PDF`).
 - **Slides & Poster:** Open [`exports/presentation_deck.html`](../exports/presentation_deck.html) (offline 16-slide HTML5 deck with keyboard nav & print-to-PDF) and send [`exports/poster_48x36.pdf`](../exports/poster_48x36.pdf) (48"×36" ISEF tri-fold poster) directly to a print shop.
 
 ### Track 3 — GPU Scaling Sweeps via Free Google Colab

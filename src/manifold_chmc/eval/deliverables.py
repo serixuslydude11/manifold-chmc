@@ -29,6 +29,9 @@ import matplotlib.image as mpimg
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 
+AUTHOR = "Aldiyar Adilbek"
+AFFILIATION = "Ziyatker Turan"
+
 
 def _img_data_uri(path: Path) -> str:
     b64 = base64.b64encode(path.read_bytes()).decode("ascii")
@@ -88,8 +91,8 @@ def _tower_facts(m: Dict[str, object]) -> Dict[str, str]:
 def build_presentation_deck_html(
     out_path: str | Path = "exports/presentation_deck.html",
     repo_root: str | Path = ".",
-    author: str | None = None,
-    affiliation: str | None = None,
+    author: str | None = AUTHOR,
+    affiliation: str | None = AFFILIATION,
 ) -> Path:
     """Build a self-contained 15-slide interactive HTML5 presentation deck (offline + print-to-PDF)."""
     root = Path(repo_root)
@@ -522,8 +525,8 @@ def build_presentation_deck_html(
 def build_poster_48x36(
     out_stem: str | Path = "exports/poster_48x36",
     repo_root: str | Path = ".",
-    author: str | None = None,
-    affiliation: str | None = None,
+    author: str | None = AUTHOR,
+    affiliation: str | None = AFFILIATION,
 ) -> Tuple[Path, Path, Path]:
     """Build a print-ready 48\" x 36\" tri-fold ISEF poster board (.pdf, .png, .svg)."""
     root = Path(repo_root)
@@ -748,8 +751,8 @@ def build_poster_48x36(
 def build_overleaf_bundle_zip(
     out_path: str | Path = "exports/paper_overleaf.zip",
     repo_root: str | Path = ".",
-    author: str | None = None,
-    affiliation: str | None = None,
+    author: str | None = AUTHOR,
+    affiliation: str | None = AFFILIATION,
 ) -> Path:
     """Create a self-contained Overleaf-ready .zip containing paper.tex + figures/."""
     root = Path(repo_root)
@@ -759,7 +762,7 @@ def build_overleaf_bundle_zip(
         auth_tex = author or r"\texttt{manifold-chmc} Research Codebase"
         aff_tex = affiliation or r"Pure-JAX (\texttt{float64}) Computational Mechanics \& Symplectic Sampling Engine"
         tex_fixed = re.sub(
-            r"\\author\{.*?\}",
+            r"\\author\{.*?\n\}",  # to the brace on its own line, past nested braces
             lambda _m: f"\\author{{\n  {auth_tex} \\\\\n  \\small {aff_tex}\n}}",
             tex_fixed,
             count=1,
@@ -1381,8 +1384,8 @@ def export_all_readable_pdfs(repo_root: str | Path = ".") -> Dict[str, Path]:
 
 def generate_all_deliverables(
     repo_root: str | Path = ".",
-    author: str | None = None,
-    affiliation: str | None = None,
+    author: str | None = AUTHOR,
+    affiliation: str | None = AFFILIATION,
 ) -> Dict[str, Path]:
     """Generate cardstock print pack PDF, 15-slide HTML deck, 48x36 poster, Overleaf zip & paper preview."""
     from manifold_chmc.geometry import export_cardstock_print_pack_pdf
@@ -1418,8 +1421,8 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Generate manifold-chmc presentation & print deliverables.")
     parser.add_argument("--repo-root", type=str, default=".")
-    parser.add_argument("--author", type=str, default=None, help="Optional author name for deck, poster & Overleaf tex.")
-    parser.add_argument("--affiliation", type=str, default=None, help="Optional school/lab/advisor line.")
+    parser.add_argument("--author", type=str, default=AUTHOR, help="Author name for deck, poster & Overleaf tex.")
+    parser.add_argument("--affiliation", type=str, default=AFFILIATION, help="School/lab/advisor line.")
     parser.add_argument("--pdfs", action="store_true", help="Also render all readable Markdown docs & slide deck to PDFs.")
     cli = parser.parse_args()
     outs = generate_all_deliverables(cli.repo_root, author=cli.author, affiliation=cli.affiliation)

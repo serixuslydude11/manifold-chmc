@@ -601,7 +601,7 @@ def test_colab_notebook_ast_and_personalization_hooks(tmp_path: Path):
     for c in code_cells:
         ast.parse("".join(c["source"]))
     joined = "\n".join("".join(c["source"]) for c in code_cells)
-    assert "run_sparse_verlet_chmc_chains" in joined
+    assert "high_dof_runs.run_long_chain" in joined
     assert "optimize_niti_thermal_stent_ift" in joined
 
     deck_p = build_presentation_deck_html(

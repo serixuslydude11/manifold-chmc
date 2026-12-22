@@ -1,5 +1,7 @@
 # Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials via Symplectic Constrained Hamiltonian Monte Carlo (`RATTLE-CHMC`)
 
+**Author:** Aldiyar Adilbek · **School:** Ziyatker Turan
+
 **Framework:** `manifold-chmc` (Pure-JAX `float64`, \$0 budget, zero external datasets)  
 **Figures:** [`exports/figures/`](../exports/figures/) · **Verified Data:** [`docs/phase4_benchmarks.json`](phase4_benchmarks.json), [`docs/penalty_sweep.json`](penalty_sweep.json), [`docs/kresling_s3_branches.json`](kresling_s3_branches.json), [`docs/asymmetric_kresling.json`](asymmetric_kresling.json), [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json), [`exports/phase5_results.json`](../exports/phase5_results.json), [`exports/stent_design_results.json`](../exports/stent_design_results.json), [`exports/contact_baseline_comparison.json`](../exports/contact_baseline_comparison.json), [`exports/advanced_physics_results.json`](../exports/advanced_physics_results.json)
 

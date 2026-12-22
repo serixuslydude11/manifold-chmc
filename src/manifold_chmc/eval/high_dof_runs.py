@@ -31,18 +31,19 @@ from manifold_chmc.eval.benchmarks import (
 from manifold_chmc.physics import hinge_energy
 from manifold_chmc.samplers.rattle_chmc import run_sparse_verlet_chmc_chains
 
-STEP_SIZES = {5: 0.028, 6: 0.0245}  # same as the timing rows
+STEP_SIZES = {2: 0.035, 5: 0.028, 6: 0.0245, 9: 0.0185}  # 5, 6, 9 match the timing rows; 2 is a smoke test
 # Trajectory length 0.5 for every size. The timing rows use L=4, which moves the soft folding
 # mode only a little per step and would need far longer chains to converge.
-N_LEAPFROG = {5: 18, 6: 20}
-N_PARTS = 2
+N_LEAPFROG = {2: 14, 5: 18, 6: 20, 9: 27}
+N_PARTS = 2  # CPU runs; a GPU run uses one part with more chains
 CHAINS_PER_PART = 4
 N_SAMPLES = 480  # raised once from 240, where 5x5 had R-hat 1.053
 STEP_JITTER = 0.2
 
 
-def run_long_chain(size: int, part: int, n_samples: int, segment: int, out_dir: str | Path, seed: int = 0) -> Path:
-    """Extend half of the ``miura_{size}x{size}`` chains to ``n_samples`` per chain, one checkpoint per segment."""
+def run_long_chain(size: int, part: int, n_samples: int, segment: int, out_dir: str | Path, seed: int = 0,
+                   n_chains: int = CHAINS_PER_PART, gram_solver: str = "banded_cholesky") -> Path:
+    """Extend one part of the ``miura_{size}x{size}`` chains to ``n_samples`` per chain, one checkpoint per segment."""
     out = Path(out_dir) / f"miura_{size}x{size}_part{part}.npz"
     out.parent.mkdir(parents=True, exist_ok=True)
     prob = build_miura_problem(size, size)
@@ -59,8 +60,8 @@ def run_long_chain(size: int, part: int, n_samples: int, segment: int, out_dir: 
         st = dict(np.load(out))
     else:
         st = {
-            "q": np.broadcast_to(np.asarray(prob.q0), (CHAINS_PER_PART, prob.n_dofs)).copy(),
-            "obs": np.zeros((CHAINS_PER_PART, 0)), "acc": np.zeros(0), "wall": np.zeros(0),
+            "q": np.broadcast_to(np.asarray(prob.q0), (n_chains, prob.n_dofs)).copy(),
+            "obs": np.zeros((n_chains, 0)), "acc": np.zeros(0), "wall": np.zeros(0),
             "max_c": 0.0, "max_t": 0.0, "min_d": np.inf, "hits": 0, "checked": 0, "skin": 1.5,
         }
     while st["obs"].shape[1] < n_samples:
@@ -71,8 +72,8 @@ def run_long_chain(size: int, part: int, n_samples: int, segment: int, out_dir: 
             lambda q: hinge_energy(q.reshape((n_verts, 3)), hinges, ra, kh),
             jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(seed + size), len(st["acc"])), 100 + part),
             thickness=prob.thickness, kappa=prob.kappa, skin=1.5, chunk_size=1,
-            n_samples=n, n_chains=CHAINS_PER_PART, step_size=STEP_SIZES[size], n_leapfrog=N_LEAPFROG[size],
-            step_jitter=STEP_JITTER,
+            n_samples=n, n_chains=n_chains, step_size=STEP_SIZES[size], n_leapfrog=N_LEAPFROG[size],
+            step_jitter=STEP_JITTER, gram_solver=gram_solver,
         )
         qs = np.asarray(res.samples)
         wall = time.perf_counter() - t0
@@ -88,6 +89,7 @@ def run_long_chain(size: int, part: int, n_samples: int, segment: int, out_dir: 
             "hits": int(st["hits"]) + hits,
             "checked": int(st["checked"]) + qs[:, ::4, :].shape[0] * qs[:, ::4, :].shape[1],
             "skin": float(res.skin),
+            "machine": f"{platform.system()} {platform.machine()}, {jax.devices()[0].device_kind}",
         }
         tmp = out.with_name(out.stem + ".tmp.npz")
         np.savez(tmp, **st)
@@ -126,16 +128,21 @@ def summarize(paths: List[Path]) -> Dict[str, object]:
         "n_self_intersections": sum(int(s["hits"]) for s in sts),
         "n_states_checked": sum(int(s["checked"]) for s in sts),
         "wall_time_s": float(sum(np.sum(s["wall"]) for s in sts)),
-        "machine": f"{platform.system()} {platform.machine()}",
+        "machine": str(sts[0]["machine"]) if "machine" in sts[0] else f"{platform.system()} {platform.machine()}",
     }
 
 
 def merge(out_dir: str | Path, docs_dir: str | Path) -> None:
-    """Write every size with both halves finished to ``convergence_runs`` in ``docs/high_dof_verlet_scaling.json``."""
+    """Write the sizes found in ``out_dir`` to ``convergence_runs`` in ``docs/high_dof_verlet_scaling.json``; keep the rest."""
     p = Path(docs_dir) / "high_dof_verlet_scaling.json"
     data = json.loads(p.read_text(encoding="utf-8"))
-    files = {s: [Path(out_dir) / f"miura_{s}x{s}_part{k}.npz" for k in range(N_PARTS)] for s in STEP_SIZES}
-    data["convergence_runs"] = [summarize(fs) for fs in files.values() if all(f.exists() for f in fs)]
+    rows = {r["n_dofs"]: r for r in data.get("convergence_runs", [])}
+    for s in STEP_SIZES:
+        files = sorted(f for f in Path(out_dir).glob(f"miura_{s}x{s}_part*.npz") if ".tmp" not in f.name)
+        if files:
+            row = summarize(files)
+            rows[row["n_dofs"]] = row
+    data["convergence_runs"] = [rows[k] for k in sorted(rows)]
     p.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
