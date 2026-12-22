@@ -79,35 +79,24 @@
   "bidirectional_max_prob_diff": 0.048269230769230786,
   "pooled_vs_laplace_tv_distance": 0.016703547429527246,
   "pt_rw_mcmc": {
-    "n_branches_found": 1,
-    "coverage": 0.25,
+    "n_branches_total": 4,
+    "n_branches_found": 2,
+    "coverage": 0.5,
     "branch_counts": {
-      "0": 0,
+      "0": 10254,
       "1": 0,
-      "2": 0,
-      "3": 2880
+      "2": 146,
+      "3": 0
     },
-    "round_trips": 2,
-    "max_constraint_residual": 0.1171419713090609,
-    "min_panel_distance": 0.08807059844377384,
+    "wall_time_s": 642.1455552409998,
+    "max_constraint_residual": 0.2435382470233982,
+    "max_tangent_residual": null,
+    "min_panel_distance": 0.09201503506690187,
     "n_self_intersections": 0,
-    "wall_time_s": 11.746780084009515
-  },
-  "lbfgs_global_r64": {
-    "n_branches_found": 3,
-    "coverage": 0.75,
-    "branch_counts": {
-      "0": 1,
-      "1": 2,
-      "2": 0,
-      "3": 3
-    },
-    "n_valid_near_branch": 6,
-    "n_restarts": 64,
-    "max_constraint_residual": 0.19160354592252613,
-    "min_panel_distance": 0.0041398859597141366,
-    "n_self_intersections": 0,
-    "wall_time_s": 3.6870354170096107
+    "round_trips": 1,
+    "machine": "Linux x86_64",
+    "rhat_height": 1.1475249236654927,
+    "notes": "K=10, beta_min=0.04, 8x1600 rounds, rw/swap=40, k_pen=1e+04, swap=[0.17, 0.16, 0.17, 0.17, 0.16, 0.14, 0.15, 0.16, 0.15]"
   },
   "beta_min": 0.04,
   "n_replicas": 10,
@@ -150,5 +139,26 @@
     "n_self_intersections": 0,
     "wall_time_s": 142.29277933298727
   },
-  "pooled_vs_energy_only_tv_distance": 0.21905984106185344
+  "pooled_vs_energy_only_tv_distance": 0.21905984106185344,
+  "lbfgs_global": {
+    "n_branches_total": 4,
+    "n_branches_found": 4,
+    "coverage": 1.0,
+    "branch_counts": {
+      "0": 1010,
+      "1": 74,
+      "2": 138,
+      "3": 36
+    },
+    "wall_time_s": 476.8765235490009,
+    "max_constraint_residual": 0.1652315629978095,
+    "max_tangent_residual": null,
+    "min_panel_distance": 0.0015716598429817467,
+    "n_self_intersections": 0,
+    "round_trips": null,
+    "machine": "Linux x86_64",
+    "n_restarts": 2304,
+    "n_valid_near_branch": 1258,
+    "notes": "R=2304, init_std=0.8, near-branch=1258/2304 (wall-clock matched to PT-CHMC)"
+  }
 }

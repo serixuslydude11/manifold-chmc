@@ -56,6 +56,35 @@ def _load_metrics(root: Path) -> Dict[str, object]:
     }
 
 
+def _tower_facts(m: Dict[str, object]) -> Dict[str, str]:
+    """Branch-coverage strings for S = 1, 2, 3, read from the archived benchmark rows."""
+    rows = {(r["problem_name"], r["method"]): r for r in m["p4"]["branches"] + m["s3"]["branches_s3"]}
+    names = [f"kresling_s{s}_n4" for s in (1, 2, 3)]
+
+    def cov(method: str) -> List[str]:
+        return [f"{rows[n, method]['n_branches_found']}/{rows[n, method]['n_branches_total']}" for n in names]
+
+    pt = [rows[n, "PT-CHMC (DEO)"] for n in names]
+    rw = [rows[n, "PT-RW-MCMC (DEO)"] for n in names]
+    lb = [rows[n, "L-BFGS-B (global)"] for n in names]
+    valid = [re.search(r"near-branch=(\d+)/(\d+)", r["notes"]).groups() for r in lb]
+    fail = [100.0 * (1.0 - int(a) / int(b)) for a, b in valid]
+    return {
+        "pt_cov": ", ".join(cov("PT-CHMC (DEO)")),
+        "rw_cov": ", ".join(cov("PT-RW-MCMC (DEO)")),
+        "lb_cov": ", ".join(cov("L-BFGS-B (global)")),
+        "rw_s3": cov("PT-RW-MCMC (DEO)")[2],
+        "lb_s3": cov("L-BFGS-B (global)")[2],
+        "lb_r": ", ".join(f"{int(b):,}" for _, b in valid),
+        "lb_r_s3": f"{int(valid[2][1]):,}",
+        "lb_fail": f"{min(fail):.0f}–{max(fail):.0f}%",
+        "pt_rt": " / ".join(f"{r['round_trips']:,}" for r in pt),
+        "rw_rt": " / ".join(str(r["round_trips"]) for r in rw),
+        "rw_viol": f"{100 * min(r['max_constraint_residual'] for r in rw):.0f}–{100 * max(r['max_constraint_residual'] for r in rw):.0f}%",
+        "s2_tv": f"{pt[1]['tv_vs_laplace']:.3f}",
+    }
+
+
 def build_presentation_deck_html(
     out_path: str | Path = "exports/presentation_deck.html",
     repo_root: str | Path = ".",
@@ -96,10 +125,13 @@ def build_presentation_deck_html(
     pen_spread = pen_ch["obs_std"] / pen_rw10["obs_std"]
     pen_esjd = pen_ch["esjd_per_sec"] / pen_rw10["esjd_per_sec"]
 
+    tw = _tower_facts(m)
+    asym_lb = m["asym"]["lbfgs_global"]
     pt_s3 = m["s3"]["branches_s3"][0]
     sp_rows = [r for r in m["vj"].get("sparse_1000dof_scaling", []) if r["gram_solver"] == "banded_cholesky"]
     top_sp = max(sp_rows, key=lambda r: r["n_dofs"]) if sp_rows else m["vj"]["verlet_scaling"][-1]
     top_dofs = top_sp["n_dofs"]
+    conv = {r["n_dofs"]: r["rhat"] for r in m["vj"]["convergence_runs"]}
     top_constr = top_sp["n_constraints"]
     top_pairs = top_sp["total_vf_pairs"] + top_sp["total_ee_pairs"]
     top_wall = top_sp["wall_time_incl_jit_s"]
@@ -125,8 +157,8 @@ def build_presentation_deck_html(
           {author_line}
           <div class="badge-grid">
             <div class="badge"><div class="val">R&#770; ≤ {max_rhat:.3f}</div><div class="lbl">Converged 12→243 DOFs<br>{min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× faster ESJD/s</div></div>
-            <div class="badge"><div class="val">{top_dofs:,} DOFs</div><div class="lbl">RCM-Banded Exact Verlet<br>{top_pairs//1000:,}k pairs · 0 collisions</div></div>
-            <div class="badge"><div class="val">8/8 (100%)</div><div class="lbl">3-Story Kresling Snapping<br>vs. 1/8 PT-RW &amp; 4/8 L-BFGS-B</div></div>
+            <div class="badge"><div class="val">{top_dofs:,} DOFs</div><div class="lbl">Speed Test, RCM-Banded Verlet<br>{top_pairs//1000:,}k pairs · 0 collisions</div></div>
+            <div class="badge"><div class="val">8/8 (100%)</div><div class="lbl">3-Story Kresling Snapping<br>vs. {tw['rw_s3']} PT-RW &amp; {tw['lb_s3']} L-BFGS-B</div></div>
             <div class="badge"><div class="val">{s_act_ratio:.2f}× Less Act.</div><div class="lbl">60-DOF Stent IPC+IFT<br>IFT err = 2.04×10⁻¹⁰</div></div>
           </div>
           <div class="footer-hint">Use ← / → arrow keys or buttons below to navigate · Press P for Print / PDF view</div>
@@ -223,8 +255,8 @@ def build_presentation_deck_html(
           <h2>5. Exact Verlet Broad-Phase &amp; 3-Story 8-Branch Snapping Discovery</h2>
           <img class="fig-img" src="{f5}" alt="Figure 5: Verlet scaling and 3-story tower"/>
           <div class="takeaway-row">
-            <span><b>Triangle-inequality exact Verlet replay:</b> 4.9× faster at 243 DOFs · 507 DOFs in 61.5s</span>
-            <span><b>3-Story Kresling (8 branches):</b> PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, 0 hits) vs. 1/8 PT-RW &amp; 4/8 L-BFGS-B (R=64)</span>
+            <span><b>Triangle-inequality exact Verlet replay:</b> 4.9× faster at 243 DOFs · 507 DOFs in 61.5s · long runs converge at 363/507 DOFs (R&#770; = {conv[363]:.3f}/{conv[507]:.3f})</span>
+            <span><b>3-Story Kresling (8 branches):</b> PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, 0 hits) vs. {tw['rw_s3']} PT-RW &amp; {tw['lb_s3']} L-BFGS-B at matched run time (R={tw['lb_r_s3']})</span>
           </div>
         </section>""",
         # Slide 7: Figure 2
@@ -233,9 +265,9 @@ def build_presentation_deck_html(
           <h2>6. Non-Strawman 9-Method Multi-Stable Branch Discovery</h2>
           <img class="fig-img" src="{f2}" alt="Figure 2: Branch discovery"/>
           <div class="takeaway-row">
-            <span><b>PT-CHMC (DEO):</b> 2/2 &amp; 4/4 (100%, 123 &amp; 90 RT, 53–64% flat swaps, |c|=1.0×10⁻¹¹)</span>
-            <span><b>PT-RW-MCMC (same β ladder, 12 rw/swap):</b> trapped 1/2 &amp; 1/4 (0 RT)</span>
-            <span><b>Global L-BFGS-B (R=64, σ=0.8):</b> 2/2, 3/4, 4/8 with 42–52% restart failure</span>
+            <span><b>PT-CHMC (DEO):</b> {tw['pt_cov']} ({tw['pt_rt']} RT, |c|=1.0×10⁻¹¹); 2-story occupancy matches Laplace to TV={tw['s2_tv']}</span>
+            <span><b>PT-RW-MCMC (same β ladder &amp; run time):</b> {tw['rw_cov']} ({tw['rw_rt']} RT)</span>
+            <span><b>Global L-BFGS-B (R={tw['lb_r']}, σ=0.8):</b> {tw['lb_cov']} with {tw['lb_fail']} restart failure</span>
           </div>
         </section>""",
         # Slide 8: Inverse Design Math
@@ -278,12 +310,12 @@ def build_presentation_deck_html(
         # Slide 10: Figure 6 (New Scientific Extensions!)
         f"""
         <section class="slide">
-          <h2>9. Extensions: Entropic Stabilization, Contact Baselines &amp; {top_dofs:,} DOFs</h2>
+          <h2>9. Extensions: Entropic Stabilization, Contact Baselines &amp; {top_dofs:,}-DOF Speed Test</h2>
           <img class="fig-img" src="{f6}" alt="Figure 6: Scientific extensions"/>
           <div class="takeaway-row">
             <span><b>Asymmetric 2-story Kresling:</b> PT-CHMC ({asym_pool}%) matches Laplace ({asym_lap}%, TV={asym['pooled_vs_laplace_tv_distance']:.3f}, R&#770;≤{max(asym['pt_chmc_from_deployed']['rhat_height'], asym['pt_chmc_from_highest']['rhat_height']):.3f})</span>
             <span><b>Quad vs. C² IPC:</b> IPC beats quadratic penalty sweep on Kresling stroke &amp; 26× safer hot PT-CHMC clearance</span>
-            <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune)</span>
+            <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune, speed test only)</span>
           </div>
         </section>""",
         # Slide 11: Figure 7 (Advanced Physics & Programmable Logic)
@@ -316,8 +348,8 @@ def build_presentation_deck_html(
             <div class="card accent-green">
               <h3>Verified Mathematical Guarantees</h3>
               <ul>
-                <li><b>Automated pytest suite (42/42):</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff &amp; jitter unbiasedness, DEO detailed balance, KKT-IFT, Verlet &amp; RCM-banded Cholesky).</li>
-                <li><b>Zero external datasets · $0 budget:</b> All experiments run locally on Apple Silicon CPU (with turnkey Colab GPU notebook for converged 1,083-DOF &amp; S=4 16-branch sweeps).</li>
+                <li><b>Automated pytest suite (43/43):</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff &amp; jitter unbiasedness, DEO detailed balance, KKT-IFT, Verlet &amp; RCM-banded Cholesky).</li>
+                <li><b>Zero external datasets · $0 budget:</b> All experiments run locally on Apple Silicon CPU (with turnkey Colab GPU notebook for a 1,083-DOF convergence test &amp; S=4 16-branch sweeps, not yet run).</li>
                 <li><b>Full transparency:</b> Every figure reads strictly from archived JSON outputs.</li>
               </ul>
             </div>
@@ -326,7 +358,7 @@ def build_presentation_deck_html(
               <ul>
                 <li><b>Physical tabletop test:</b> Ready-to-print 1:1 calibrated PDF &amp; blind checklist prepared; measurements pending build.</li>
                 <li><b>Further mechanics:</b> Cyclic crease visco-plastic fatigue &amp; multi-ring flared stents.</li>
-                <li><b>Scaling beyond 1,083 DOFs:</b> GPU execution via Colab notebook + multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
+                <li><b>Large sheets:</b> 867 and 1,083 DOFs are speed tests only, convergence not established. Next: GPU execution via Colab notebook + multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
               </ul>
             </div>
           </div>
@@ -340,13 +372,13 @@ def build_presentation_deck_html(
             <p><b>Raw Geyer ESS</b> normalizes autocorrelation against a chain's <i>own</i> empirical variance. A frozen ambient <code>RW-MCMC</code> chain stuck near q₀ (covering only <b>0.3–2.2%</b> of the true folding variance) still gets a constant O(M) ESS floor, which looks artificially high when divided by its tiny runtime.</p>
             <p><b>Our two fair exact-target metrics:</b></p>
             <ul>
-              <li><b>Pooled-bias-corrected ESS<sub>ref</sub>:</b> combines per-chain variance MSE (e&#772;<sub>c</sub>/M) with pooled systematic bias squared (e<sub>pooled</sub>), so M stuck copies never get M× free credit. <code>RATTLE-CHMC</code> wins on all 7 sizes by <b>{min(eref_ratios):.1f}–{max(eref_ratios):.1f}×</b> in ESS<sub>ref</sub>/s (624–2,223 vs. 1.8–2.5 draws; even 50× longer RW on <code>miura_2x2</code> only reaches 3.2 vs. 2,107).</li>
+              <li><b>Pooled-bias-corrected ESS<sub>ref</sub>:</b> combines per-chain variance MSE (e&#772;<sub>c</sub>/M) with pooled systematic bias squared (e<sub>pooled</sub>), so M stuck copies never get M× free credit. <code>RATTLE-CHMC</code> wins on {len(eref_wins)} of {len(eref_ratios)} sizes by <b>{min(eref_wins):.1f}–{max(eref_wins):.1f}×</b> in ESS<sub>ref</sub>/s (161–2,761 vs. 1.8–3.2 draws; even 50× longer RW on <code>miura_2x2</code> only reaches 3.4 vs. 2,761).</li>
               <li><b>Physical ESJD/s:</b> measures squared displacement along the folding coordinate per wall-clock second with zero bias floor—<code>RATTLE-CHMC</code> wins by <b>{min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}×</b> across 12→243 DOFs.</li>
             </ul>
           </div>
         </section>""",
         # Backup Slide 14: Q&A 2 (Non-strawman branches & Contact)
-        """
+        f"""
         <section class="slide">
           <div class="pill">BACKUP Q&amp;A 2</div>
           <h2>Q: Were Your Baselines Set Up to Lose—and What About Other Contact Models?</h2>
@@ -354,8 +386,8 @@ def build_presentation_deck_html(
             <div class="card">
               <h3>Non-Strawman Branch Baselines</h3>
               <ul>
-                <li><b>PT-RW-MCMC (DEO):</b> given the exact same β ladder &amp; 12 tuned RW steps/swap—still trapped at 1/2, 1/4, 1/8 with 0 round trips (10–13% bar violations).</li>
-                <li><b>Global L-BFGS-B (R=64, σ=0.8):</b> genuinely discovers 2/2, 3/4, 4/8—but 42–52% of restarts fail, misses 50% of S=3 branches, and misses the ground state on the asymmetric coupled tower (91% fail).</li>
+                <li><b>PT-RW-MCMC (DEO):</b> given the same β ladder and matched run time, it reaches {tw['rw_cov']} with {tw['rw_rt']} round trips (worst bar violations {tw['rw_viol']}).</li>
+                <li><b>Global L-BFGS-B (σ=0.8, R={tw['lb_r']} restarts):</b> finds {tw['lb_cov']} of the branches and {asym_lb['n_branches_found']}/4 on the asymmetric tower. {tw['lb_fail']} of restarts fail, and it gives no equilibrium occupancies.</li>
               </ul>
             </div>
             <div class="card">
@@ -506,6 +538,7 @@ def build_poster_48x36(
     esjd_ratios = [c["esjd_per_sec"] / r["esjd_per_sec"] for c, r in zip(ch_rows, rw_rows)]
     eref_ratios = [c["ess_ref_per_sec"] / r["ess_ref_per_sec"] for c, r in zip(ch_rows, rw_rows)]
     eref_wins = [x for x in eref_ratios if x >= 1.0]
+    tw = _tower_facts(m)
     pt_s3 = m["s3"]["branches_s3"][0]
     s3_tot = sum(int(v) for v in pt_s3["branch_counts"].values())
     pen_ch = m["pen"]["penalty_sweep"][0]
@@ -546,8 +579,8 @@ def build_poster_48x36(
 
     badges = [
         (f"R-hat ≤ {max_rhat:.3f} · {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s", "Converged 12→243 DOFs (0 hits)"),
-        (f"{top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr)", f"RCM-Banded Exact Verlet ({top_sp['pair_reduction_factor']:.0f}× prune)"),
-        ("100% Branches (2/2, 4/4, 8/8)", "vs. 1/8 PT-RW & 4/8 Global L-BFGS-B"),
+        (f"{top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr)", f"Speed Test, RCM-Banded Verlet ({top_sp['pair_reduction_factor']:.0f}× prune)"),
+        ("100% Branches (2/2, 4/4, 8/8)", f"vs. {tw['rw_s3']} PT-RW & {tw['lb_s3']} L-BFGS-B (3-story, equal time)"),
         (f"{k_bal:.0f}× Balance · {s_act:.2f}× Less Act.", "Same-Thick-Physics IPC+IFT (err 2e-10)"),
     ]
     for i, (bv, bl) in enumerate(badges):
@@ -633,7 +666,7 @@ def build_poster_48x36(
         f"    M ≈ 800, scaling to {top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr, {(top_sp['total_vf_pairs']+top_sp['total_ee_pairs'])//1000:,}k pairs).\n\n"
         "Non-Reversible DEO Parallel Tempering (PT-CHMC):\n"
         "  Alternating even/odd swaps give ballistic O(K) round-trip rates\n"
-        f"  (123 / 90 / {pt_s3['round_trips']} RT) and uncover curved-manifold entropic\n"
+        f"  ({tw['pt_rt']} RT) and uncover curved-manifold entropic\n"
         "  stabilization on coupled asymmetric Kresling towers."
     )
     ax.text(0.85, 11.5, t3, fontsize=8.9, color="#1D2733", va="top", linespacing=1.33, zorder=4)
@@ -645,11 +678,11 @@ def build_poster_48x36(
     ax.text(
         24.0, 23.80,
         f"Converged 12→243 DOFs (R-hat = {min_rhat:.3f}–{max_rhat:.3f}): {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s (all 7) & {min(eref_wins):.1f}–{max(eref_wins):.1f}× ESS_ref/s (6/7; 6.2× matched 50×)\n"
-        f"3-Story Kresling (48 DOFs): PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, {s3_tot:,} cold samples, R-hat={pt_s3['rhat_height']:.3f}) vs 1/8 PT-RW & 4/8 L-BFGS-B",
+        f"3-Story Kresling (48 DOFs): PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, {s3_tot:,} cold samples, R-hat={pt_s3['rhat_height']:.3f}) vs {tw['rw_s3']} PT-RW & {tw['lb_s3']} L-BFGS-B (equal time)",
         fontsize=8.3, color="#1E3A5F", ha="center", va="center", fontweight="bold", linespacing=1.35, zorder=4,
     )
 
-    _box(12.4, 11.1, 23.2, 11.6, "5. Multi-Stable Branch Discovery (9 Methods) & Scientific Extensions (Entropic / Contact / 1,083 DOFs)", "#0E2944")
+    _box(12.4, 11.1, 23.2, 11.6, "5. Multi-Stable Branch Discovery (9 Methods) & Scientific Extensions (Entropic / Contact / 1,083-DOF Speed Test)", "#0E2944")
     _place_img(figs_dir / "fig2_branch_discovery.png", 12.55, 16.75, 22.9, 4.95)
     _place_img(figs_dir / "fig6_extensions_validation.png", 12.55, 11.35, 22.9, 5.30)
 
@@ -687,11 +720,11 @@ def build_poster_48x36(
 
     _box(36.4, 0.7, 11.1, 8.1, "9. Verification, Limitations & References", "#0E2944")
     t9 = (
-        "Automated Verification: 42/42 float64 pytest checks passing (exact\n"
+        "Automated Verification: 43/43 float64 pytest checks passing (exact\n"
         "grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff,\n"
         "jitter unbiasedness, KKT-IFT, NiTi stent, S=2 logic & RCM banded).\n\n"
         "Extensions & Limitations: IPC dry friction (W_diss=23.9), 60-DOF\n"
-        "NiTi stent (20→37°C, +56% area) & S=2 logic (barriers 6.8 < 13.6);\n"
+        "NiTi stent (20→37°C, +56% area) & S=2 logic (barriers 7.7 < 11.7);\n"
         "tabletop cardstock measurements & crease plasticity pending.\n\n"
         "Key References: [1] Andersen (1983) RATTLE · [2] Lelièvre et al.\n"
         "(2019) Constrained HMC · [3] Syed et al. (2022) Non-Reversible PT\n"

@@ -359,3 +359,41 @@
 - **DocumentationFigures & Deliverables 100% Synced:** Added `8M/0V` box-bound crease-parity physics note (`Q16` in `presentation_and_qa.md`plus `paper.md` §7 & `paper.tex` §6)made all `deliverables.py` and `fig6` Panel A labels 100% dynamicregenerated all 7 figures & deliverablesand verified `STALE_DOC_HITS = 0` across all 6 core docs and `PAPER_TEX_NON_ASCII = 0`.
 - **Full Automated Verification Suite (`float64`):** `.venv/bin/pytest -v -s` -> **`42 passed in 259.62s (0:04:19)`** (zero failures across Phases 0–5 and all extensions).
 - **Formatted KaTeX PDF Export (`src/manifold_chmc/eval/deliverables.py --pdfs`):** Built `render_markdown_to_html` + `render_html_to_pdf` + `export_all_readable_pdfs` (headless Chrome + KaTeX vector math + auto-fit wide tables + embedded figures) and generated all 9 formatted PDFs (`README.pdf``docs/paper.pdf``docs/complete_guide.pdf``docs/presentation_and_qa.pdf``docs/physical_fold_test_checklist.pdf``docs/lab_log.pdf``docs/PROJECT_SPEC.pdf``exports/presentation_deck.pdf`zero raw LaTeX leaks)keeping `.md` sources in the scratch repo and syncing Desktop with PDFs instead of `.md` files.
+
+
+---
+
+## 2026-12-22 — Budget-Matched Tower Baselines (Corrects the `4/8` L-BFGS-B Claim) & Converged `S = 2` Occupancies
+
+- **What was wrong:** (1) global `L-BFGS-B` had only `64` restarts (a few seconds) against `491.8s` of `PT-CHMC` on `S = 3`; (2) the `S = 2` `PT-CHMC` counts `450/250/400/340` were unconverged (`TV = 0.34` vs. manifold Laplace); (3) `PT-RW-MCMC` used `K = 10` on `S = 3` while `PT-CHMC` used `K = 12`so "exact same ladder" was false; (4) the `paper.md` penalty table listed `RW ESS_ref = 3.6` where `docs/penalty_sweep.json` says `2.56`.
+- **Reruns (`src/manifold_chmc/eval/tower_reruns.py`fixed seedssingle-threaded Linux x86-64 CPU; wall times are NOT comparable with the Apple Silicon rowsbudgets were matched using the per-unit costs measured on Apple Silicon):**
+  - `S = 2` `PT-CHMC` (`K = 8beta_min = 0.158 x 1,600`burn-in `300`): `4/4`counts `[502151022346154]``R-hat = 1.020``811` RT`TV = 0.040` vs. manifold Laplace `[0.0590.1750.1950.572]``|c| = 1.00e-11``min_d = 0.0656``0` hits.
+  - `S = 2` `PT-RW-MCMC` (same ladder`32` rw/swap): `1/4``19` RT`|c| = 0.131`. `L-BFGS-B` (`R = 2,560`): **`4/4`**`1,386` valid.
+  - `S = 3` `PT-RW-MCMC` (`K = 12`same ladder`48` rw/swap): `1/8``3` RT`|c| = 0.249`. `L-BFGS-B` (`R = 5,376`): **`8/8`**`2,630` validcounts `[209994164461781435]`.
+  - Asymmetric `S = 2`: `PT-RW-MCMC` `2/4``1` RT`|c| = 0.244`. `L-BFGS-B` (`R = 2,304`): **`4/4`** including minimum `CD``1,258` valid.
+- **Claim change:** `PT-CHMC` is not the only method that finds every branch. The supported claim is that it gives converged equilibrium occupancies on the manifoldwhich neither baseline does.
+- **Open issue foundnot fixed here:** in the `S = 2` sequential-logic design (`optimize_kresling_s2_sequential_logic_ift`)equilibrium `CD` has the top story collapsedbut the barrier path labelled `CD` collapses the bottom story. The "thermodynamics and kinetics align" result (`6.79 < 13.61`) needs a fix and a rerun.
+
+---
+
+## 2026-12-22 — Fixed the `S = 2` Sequential-Logic Story Mix-Up (`inverse.py`)
+
+- **Bug:** branch bits are stories with story 0 at the bottomso `CD` (index 2) collapses the top story. The barrier path and saddle loss labelled `CD` collapsed the bottom story. The optimizer therefore favored the top story by energy but softened the bottom one. With correct labelsthe old design had barriers `DD->CD = 13.61` and `DD->DC = 6.79`the opposite of what was reported.
+- **Fix:** both collapse paths are now built from the branch index bitsand the function raises an error if a path does not end at its own branch state.
+- **Rerun (`25` stepssame targets):** `IFT_err = 4.27e-9``F_c1 = 0.249``F_c2 = 3.012``DC` suppressed `+0.879`barriers **`DD->CD = 6.41 < DD->DC = 14.00`** (`2.2x`)`|c| = 1.32e-13``min_d = 0.156`.
+- **Independent check:** compressing one story in `30` height steps while relaxing all other DOFs gives `6.40` (top) and `13.98` (bottom) for the new designand `13.59` (top) and `6.79` (bottom) for the old one.
+- **Limitation:** the energy targets are not fully converged at `25` steps. `F_c1` was `0.07``0.25`and `0.39` after `20``25`and `60` stepswhile the ordering and the barriers (`6.4` vs. `13.9-14.0`) stayed the same.
+
+---
+
+## 2026-12-22 — Settled the `S = 2` Switching Force`363`/`507`-DOF Convergence Runs
+
+- **`S = 2` sequential logic:** `Adam` at a fixed step count had not converged (`F_c1 = 0.07 / 0.25 / 0.39` at `20 / 25 / 60` steps)so `optimize_kresling_s2_sequential_logic_ift` now uses bounded SciPy `L-BFGS-B`. Two different starts reach the same design (loss `0.01621`).
+  - New values replace the `25`-step ones above: `F_c1 = 0.363``F_c2 = 2.795``DC` suppressed `+0.684`barriers `DD->CD = 7.72 < DD->DC = 11.72` (`1.5x`)`IFT_err = 4.27e-9``|c| = 2.34e-13`.
+  - Independent check (compress one storyrelax the rest): `7.71` (top) and `11.71` (bottom).
+- **Large Miura sheets (`src/manifold_chmc/eval/high_dof_runs.py`Linux x86-64`8` chainsburn-in one quarter`L = 18/20`jitter `0.2`):**
+  - `miura_5x5` (`363` DOFs): `480` samples`R-hat = 1.0281``ESS = 348``acc = 0.962``|c| = 7.36e-10``min_d = 0.2673``0` hits in `960` states.
+  - `miura_6x6` (`507` DOFs): `480` samples`R-hat = 1.0343``ESS = 219``acc = 0.969``|c| = 1.54e-10``min_d = 0.2671``0` hits in `960` states.
+  - The plan was `240` samples. `miura_5x5` was at `R-hat = 1.053` thereso both sheets were extended once to `480`.
+- **`867` and `1,083` DOFs:** long runs were stopped early at `72` and `24` samples (`R-hat = 1.25` and `2.48`). Those sizes stay `120`-step speed testswith no convergence claim.
+- **Colab notebook:** both GPU benchmark cells would have crashed after sampling (missing vertex count in `check_self_intersections`and a `round_trips` field that does not exist). Fixedand cells 1-11 now run on CPU at the small smoke-test sizes. The GPU sizes have not been run. The `miura_9x9` cell uses `n_leapfrog=6`a much shorter trajectory than the converged `363`/`507`-DOF runsso it may need about `27`.

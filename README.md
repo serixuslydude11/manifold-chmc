@@ -6,7 +6,7 @@ A \$0-budgetpure-math/simulation engine in **JAX** (`float64`) combining differe
 
 ## Quick Start
 ```bash
-# Run the full 42-test verification suite (Phases 0-5 + Verlet + RCM banded 1083-DOF + quadratic contact + IPC friction + NiTi stent + S=2 logic + deliverables)
+# Run the full 43-test verification suite (Phases 0-5 + Verlet + RCM banded 1083-DOF + quadratic contact + IPC friction + NiTi stent + S=2 logic + deliverables)
 .venv/bin/pytest -v -s
 
 # Run converged Phase 4 scaling (12 -> 243 DOFs) & 9-method multi-stable branch-coverage benchmarks
@@ -34,23 +34,25 @@ PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.deliverables --repo-roo
 | `kresling_s1_n4` | 24 | `PT-RW-MCMC (DEOK=6)` | 1/2 (50%) | 0 | `12` rw/swapswap `12–19%``max\|c\| = 0.105` |
 | `kresling_s1_n4` | 24 | `L-BFGS-B (globalR=64std=0.8)` | 2/2 (100%) | N/A | `37/64` valid (`42%` fail)`max\|c\| = 0.097` |
 | `kresling_s1_n4` | 24 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | 1/2 (50%) | N/A | trapped in deployed state |
-| `kresling_s2_n4` | 36 | **`PT-CHMC (DEOK=8)`** | **4/4 (100%)** | **90** | swap `53–59%``DD:450 DC:250 CD:400 CC:340` |
-| `kresling_s2_n4` | 36 | `PT-RW-MCMC (DEOK=8)` | 1/4 (25%) | 0 | `12` rw/swapswap `21–26%``max\|c\| = 0.129` |
-| `kresling_s2_n4` | 36 | `L-BFGS-B (globalR=64std=0.8)` | 3/4 (75%) | N/A | `31/64` valid (`52%` fail)`max\|c\| = 0.112` |
+| `kresling_s2_n4` | 36 | **`PT-CHMC (DEOK=8)`** | **4/4 (100%)** | **811** | swap `55–59%``10,400` samples (**`R-hat = 1.020`**`TV = 0.040` vs. Laplace) |
+| `kresling_s2_n4` | 36 | `PT-RW-MCMC (DEOK=8)` | 1/4 (25%) | 19 | `32` rw/swapswap `20–23%``max\|c\| = 0.131` |
+| `kresling_s2_n4` | 36 | `L-BFGS-B (globalR=2,560std=0.8)` | 4/4 (100%) | N/A | `1,386/2,560` valid (`46%` fail)`max\|c\| = 0.207` |
 | `kresling_s2_n4` | 36 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | ≤1/4 (≤25%) | N/A | wide Adam `0/4`; rest trapped at `DD` |
 | `kresling_s3_n4` | 48 | **`PT-CHMC (DEOK=12)`** | **8/8 (100%)** | **285** | swap `52–57%``12,000` samples (**`R-hat = 1.046`**) |
-| `kresling_s3_n4` | 48 | `PT-RW-MCMC (DEOK=10)` | 1/8 (12.5%) | 0 | `12` rw/swapswap `27–33%``max\|c\| = 0.112` |
-| `kresling_s3_n4` | 48 | `L-BFGS-B (globalR=64std=0.8)` | 4/8 (50%) | N/A | `33/64` valid (`48%` fail)`min_d = 0.0018` |
+| `kresling_s3_n4` | 48 | `PT-RW-MCMC (DEOK=12)` | 1/8 (12.5%) | 3 | `48` rw/swapswap `20–23%``max\|c\| = 0.249` |
+| `kresling_s3_n4` | 48 | `L-BFGS-B (globalR=5,376std=0.8)` | 8/8 (100%) | N/A | `2,630/5,376` valid (`51%` fail)one state hit only once`min_d = 0.0016` |
 | `kresling_s3_n4` | 48 | `RATTLE-CHMC` / `RW-MCMC` / local & wide opt | ≤1/8 (≤12.5%) | N/A | wide Adam `0/8`; rest trapped at `DDD` |
 | `kresling_s2_asym` | 36 | **`PT-CHMC (DEOK=10bi-dir)`** | **4/4 (100%)** | **335 / 335** | **`R-hat = 1.035 / 1.030`** (`TV_bidir = 0.048`)matches Laplace (**`TV = 0.017`**)`2.55×` entropic `CC` boost |
-| `kresling_s2_asym` | 36 | `PT-RW-MCMC` / `L-BFGS-B (R=64)` | 1/4 · 3/4 | 2 · N/A | `PT-RW` traps in `CC`; `L-BFGS-B` `90.6%` fail & misses min `CD` |
+| `kresling_s2_asym` | 36 | `PT-RW-MCMC` / `L-BFGS-B (R=2,304)` | 2/4 · 4/4 | 1 · N/A | `PT-RW` stays `98.6%` in `DD`; `L-BFGS-B` finds all four (`45%` fail) |
+
+On the 2- and 3-story towers`PT-RW-MCMC` uses the same temperature ladder as `PT-CHMC`and `PT-RW-MCMC` and global `L-BFGS-B` get the same wall-clock budget (`eval/tower_reruns.py`). A well-funded `L-BFGS-B` search finds every branch too; what `PT-CHMC` adds is the converged equilibrium probability of each branch.
 
 All `PT-CHMC` runs maintain `max|c| <= 1e-11` and `0` self-intersections. Optimizer endpoints are credited only if within `0.05` RMS vertex distance of an exact branch equilibrium. The **asymmetric ring-coupled 2-story tower** (`docs/asymmetric_kresling.json``k_ring=0.25``U ∈ [1.2951.704]`) closes the equal-energy caveat and proves **curved-manifold entropic stabilization**: highest-energy `CC` gets a `2.55×` entropic boost (`14.2% -> 36.1%`matching manifold Laplace `37.0%` to **`TV = 0.017`**)overtaking both lower-energy `DD` (`5.4%`) and `DC` (`15.8%`) to rival ground-state `CD` (`42.7%`Laplace `43.3%`)while energy-only `exp(-3U)` fails (`TV = 0.219`).
 
-### 2. Converged Manifold Scaling (`12 -> 243` DOFs)Exact RCM-Banded Scaling (`1,083` DOFs) & Penalty Collapse
+### 2. Converged Manifold Scaling (`12 -> 243` DOFs)RCM-Banded Speed Tests (to `1,083` DOFs) & Penalty Collapse
 - **Converged Scaling (`12 -> 243` DOFs8 chains × 1000 samplesburn-in 200L=8±20% step jitter):** `RATTLE-CHMC` converges across all 7 sizes (**`R-hat = 1.002–1.016`**) with `max|c(q)| <= 1.6e-10` (`<= 1e-11` on 6/7 sizes`acc = 0.89–1.00``0` self-intersections`~9.6` orders tighter than tuned `RW-MCMC`)while no `RW-MCMC` run converges (`R-hat = 1.68–3.00`recovering only `0.28–2.22%` of exact-manifold variance).
 - **Fair exact-target metrics (`ESS_ref``ESS_ref/s`and `ESJD/s`):** Raw Geyer ESS flatters frozen chains by normalizing against their own tiny variance. Using pooled-bias-corrected `ESS_ref` (which scores exact-manifold mean & variance recovery without giving `M` stuck chains `M×` credit) and physical `ESJD/s`**`RATTLE-CHMC` delivers `51.7–415.1×` higher `ESJD/s` across all 7 sizes** (up to `415.1×` at 243 DOFs) and **`3.0–19.4×` higher `ESS_ref/s` on 6 of 7 sizes** (`ESS_ref = 161–2,761` vs. `1.8–3.2`). Running `RW-MCMC` `50×` longer exposes its `27 ms` startup-floor artifact on `miura_1x1` (`ESS_ref/s` collapses to `5.58/s``6.2×` below `RATTLE-CHMC``R-hat = 3.47`)and at nearly matched wall time on `miura_2x2` (`34.8s` vs. `52.6s`) lifts its `ESS_ref` only to `3.4` (`R-hat = 2.82``relVar = 0.209`) vs. `RATTLE-CHMC`'s `2,761`.
-- **Exact Verlet Broad-Phase + Analytical Sparse Gram + Pure-JAX RCM-Banded `O(M b²)` Cholesky (`243 -> 1,083` DOFs):** Cuts `243`-DOF `120`-step runtime **`4.9×`** (`103.63s → 21.18s`incl. JIT) and scales via `run_verlet_chmc_chains` to `miura_6x6` (`507` DOFs`149,461` pairs pruned `6.6×`) in `61.54s`. Replacing `jacrev` + dense $O(M^3)$ Gram Cholesky with exact sparse bar-gauge Gram assembly (`max|G_dense - G_sparse| = 8.88e-16`) + Reverse Cuthill–McKee banded Cholesky (`run_sparse_verlet_chmc_chains`) overtakes dense Cholesky right at `M = 806` (`miura_8x8`: `83.3s` vs. `107.2s``1.29×`) and breaks **`1,000+` DOFs** on CPU at **`miura_9x9` (`1,083` DOFs`1,014` constraints`bw = 60``734,761` pairs pruned `23.4×`)** in **`123.12s`** (`1.29×` faster than dense `158.29s``acc = 0.975``max|c| = 1.98e-11``0` collisions).
+- **Exact Verlet Broad-Phase + Analytical Sparse Gram + Pure-JAX RCM-Banded `O(M b²)` Cholesky (`243 -> 1,083` DOFs):** Cuts `243`-DOF `120`-step runtime **`4.9×`** (`103.63s → 21.18s`incl. JIT) and scales via `run_verlet_chmc_chains` to `miura_6x6` (`507` DOFs`149,461` pairs pruned `6.6×`) in `61.54s`. Replacing `jacrev` + dense $O(M^3)$ Gram Cholesky with exact sparse bar-gauge Gram assembly (`max|G_dense - G_sparse| = 8.88e-16`) + Reverse Cuthill–McKee banded Cholesky (`run_sparse_verlet_chmc_chains`) overtakes dense Cholesky right at `M = 806` (`miura_8x8`: `83.3s` vs. `107.2s``1.29×`) and breaks **`1,000+` DOFs** on CPU at **`miura_9x9` (`1,083` DOFs`1,014` constraints`bw = 60``734,761` pairs pruned `23.4×`)** in **`123.12s`** (`1.29×` faster than dense `158.29s``acc = 0.975``max|c| = 1.98e-11``0` collisions). Separate long runs (`8` chains × `480` samplesburn-in `120`trajectory length about `0.5`) converge at `363` DOFs (**`R-hat = 1.028`**`ESS = 348`) and `507` DOFs (**`R-hat = 1.034`**`ESS = 219`)with `max|c| <= 7.4e-10` and `0` self-intersections in the `1,920` states checked. The `867`- and `1,083`-DOF rows are `120`-step speed tests only; convergence was not established at those sizes.
 - **Converged Penalty-Matched Collapse (`miura_1x1`27 DOFs`k_pen = 1e4 -> 1e10`):** Converged `RATTLE-CHMC` (`R-hat = 1.006``std(z) = 0.13873``ESJD/s = 2.34`) vs. tuned `RW-MCMC`whose exploration spread collapses as $O(k_{\mathrm{pen}}^{-1/2})$ from `0.01093` → `0.0000097` (**`14,247×` smaller**) and `ESJD/s` collapses **`8.52 × 10⁷×`** (`2.85e-2 → 2.75e-8`)while remaining **`4.18 × 10⁶×` looser** off-manifold (`4.17e-5` vs. `1.00e-11`).
 
 ### 3. Differentiable Inverse Design & Non-Tautological Same-Thick-Physics Comparison
@@ -70,7 +72,7 @@ All `PT-CHMC` runs maintain `max|c| <= 1e-11` and `0` self-intersections. Optimi
 - **Advanced Mechanics & Programmable Sequential Logic (`exports/advanced_physics_results.json`Figure 7):**
   - *Smooth IPC Dry Coulomb Friction (`contact.py``check_grads` passed across `u=0`stick & slip):* 24-DOF Kresling loading/unloading gives exact `W_diss = 0.000000` at `mu = 0` and **`W_diss = 23.89`** (`+26.5%` peak compressive force`max|c| = 2.00e-15`) at `mu = 0.35`.
   - *60-DOF Thermally Actuated NiTi Stent (`20°C → 37°C``T_m = 30°C``k_A/k_M = 2.5×`):* KKT-IFT adjoint (`max_err = 1.86e-10`) holds collision-free catheter crimping (`R_max = 1.1164min_d = 0.2462`) and self-deploys **`+56.0%` in area** to `R_max = 1.3942` (target `1.39`interactive 3D [`exports/niti_thermal_stent_deployment.html`](exports/niti_thermal_stent_deployment.html)).
-  - *36-DOF `S = 2` Programmable Sequential Mechanical Logic:* Multi-equilibrium KKT-IFT + saddle-barrier programming (`max_err = 4.39e-9`) aligns both thermodynamics (Gibbs enthalpy switches `DD → CD` at `F_c1 = 0.242` and `CD → CC` at `F_c2 = 3.028`suppressing `DC` by `ΔU = +0.872`) and kinetics (`ΔU_b(DD→CD) = 6.79` vs. `ΔU_b(DD→DC) = 13.61``2.0×` lower for story 0).
+  - *36-DOF `S = 2` Programmable Sequential Mechanical Logic:* Multi-equilibrium KKT-IFT + saddle-barrier programming (`max_err = 4.27e-9`) aligns both thermodynamics (Gibbs enthalpy switches `DD → CD` at `F_c1 = 0.363` and `CD → CC` at `F_c2 = 2.795`suppressing `DC` by `ΔU = +0.684`) and kinetics (`ΔU_b(DD→CD) = 7.72` vs. `ΔU_b(DD→DC) = 11.72``1.5×` lower for the top storywhich `CD` collapses).
 
 ## Repository Layout
 ```text
@@ -87,7 +89,7 @@ manifold-chmc/
 │   ├── paper.tex                   # Publication-ready two-column LaTeX paper
 │   ├── phase4_benchmarks.json      # Archived converged scalingmatched wall-time & S=1/2 branch data
 │   ├── penalty_sweep.json          # Archived converged penalty-matched RW-MCMC collapse data
-│   ├── high_dof_verlet_scaling.json# Archived 243 -> 1,083 DOF Verlet & RCM-banded Cholesky scaling
+│   ├── high_dof_verlet_scaling.json# Archived 243 -> 1,083 DOF timings + 363/507 DOF convergence runs
 │   ├── kresling_s3_branches.json   # Archived 3-story (48 DOFs8 branches12,000 samples285 RTR-hat=1.046) data
 │   └── asymmetric_kresling.json    # Archived asymmetric ring-coupled 2-story entropic stabilization data
 ├── notebooks/
@@ -113,8 +115,10 @@ manifold-chmc/
 │   │   └── inverse.py              # KKT IFT adjoint (IPC & quadratic)free-energy design & thick-physics eval
 │   └── eval/
 │       ├── benchmarks.py           # ESSpooled ESS_refESJDR-hatscalingbranchasymmetric & penalty suites
+│       ├── high_dof_runs.py       # Long 363/507-DOF convergence runs (resumable run / merge)
+│       ├── tower_reruns.py        # Budget-matched PT-RW / L-BFGS-B tower reruns + manifold-Laplace weights
 │       ├── visualize.py            # Interactive Plotly 3D mesh viewers & folding animations
 │       ├── figures.py              # Publication matplotlib 300 DPI PNG & vector SVG generator (Figs 1–7)
 │       └── deliverables.py         # 16-slide HTML deck48"x36" posterOverleaf zip & paper preview builder
-└── tests/                          # 42 verification tests across Phases 0-5 & all extensions
+└── tests/                          # 43 verification tests across Phases 0-5 & all extensions
 ```

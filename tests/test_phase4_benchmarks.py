@@ -16,6 +16,8 @@ Verifies:
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import re
 
 import jax
 import jax.numpy as jnp
@@ -23,6 +25,7 @@ from jax.test_util import check_grads
 import numpy as np
 import pytest
 
+from manifold_chmc.eval import high_dof_runs
 from manifold_chmc.eval import (
     build_kresling_tower_problem,
     build_miura_problem,
@@ -200,6 +203,23 @@ def test_scaling_problems_12_to_243_dofs_and_compact_runner(tmp_path):
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert len(loaded["scaling"]) == 6
 
+    # Long 363/507-DOF runs: merge() pools both halves; the archive holds no 867/1,083-DOF convergence claim
+    rng = np.random.default_rng(0)
+    for part in range(2):
+        np.savez(
+            tmp_path / f"miura_5x5_part{part}.npz", q=np.zeros((4, 363)), obs=rng.standard_normal((4, 400)) + 9.0 * part,
+            acc=np.array([0.9]), wall=np.array([1.0]), max_c=1e-11, max_t=1e-10, min_d=0.2, hits=part, checked=400, skin=1.5,
+        )
+    (tmp_path / "high_dof_verlet_scaling.json").write_text('{"kept": 1}', encoding="utf-8")
+    high_dof_runs.merge(tmp_path, tmp_path)
+    merged = json.loads((tmp_path / "high_dof_verlet_scaling.json").read_text(encoding="utf-8"))
+    (row,) = merged["convergence_runs"]  # 6x6 has no halves here, so it is left out
+    assert merged["kept"] == 1 and (row["n_dofs"], row["n_chains"], row["burn_in"]) == (363, 8, 100)
+    assert row["rhat"] > 2.0 and row["n_self_intersections"] == 1 and row["n_states_checked"] == 800
+    archived = json.loads(Path("docs/high_dof_verlet_scaling.json").read_text(encoding="utf-8"))["convergence_runs"]
+    assert [r["n_dofs"] for r in archived] == [363, 507]
+    assert all(r["rhat"] < 1.05 and r["n_self_intersections"] == 0 and r["max_constraint_residual"] < 1e-8 for r in archived)
+
 
 def test_kresling_tower_2story_and_branch_coverage_runner():
     # Triangular Kresling tower (n_sides=3): rings are already rigid (no duplicate chord bars)
@@ -325,3 +345,21 @@ def test_asymmetric_kresling_tower_distinct_branch_energies():
     assert min(sorted_e[i + 1] - sorted_e[i] for i in range(3)) > 0.03
     assert int(np.argmin(energies)) == 2  # CD
     assert int(np.argmax(energies)) == 3  # CC
+
+
+def test_tower_reruns_laplace_and_archived_rows_are_budget_matched():
+    from manifold_chmc.eval.tower_reruns import manifold_laplace_probs
+
+    assert np.allclose(manifold_laplace_probs(1), [0.308, 0.692], atol=1e-3)
+
+    def ladder(row):
+        return tuple(re.search(rf"{k}=([\d.]+)", row["notes"]).group(1) for k in ("K", "beta_min"))
+
+    p4 = json.loads(Path("docs/phase4_benchmarks.json").read_text(encoding="utf-8"))["branches"]
+    s3 = json.loads(Path("docs/kresling_s3_branches.json").read_text(encoding="utf-8"))["branches_s3"]
+    for rows, name in ((p4, "kresling_s2_n4"), (s3, "kresling_s3_n4")):
+        by = {r["method"]: r for r in rows if r["problem_name"] == name}
+        pt, rw, lb = (by[m] for m in ("PT-CHMC (DEO)", "PT-RW-MCMC (DEO)", "L-BFGS-B (global)"))
+        assert ladder(pt) == ladder(rw)
+        assert lb["n_restarts"] >= 2000
+        assert pt["rhat_height"] < 1.05 and pt["tv_vs_laplace"] < 0.10

@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+from scipy.optimize import minimize
 
 from manifold_chmc.geometry import BarHingeMesh, kresling_dual_state, make_kresling_cell
 from manifold_chmc.physics import (
@@ -2103,8 +2104,7 @@ class KreslingS2LogicResult:
 def optimize_kresling_s2_sequential_logic_ift(
     target_rel_energies: Sequence[float] = (0.0, 0.90, 0.20, 1.35),
     target_barrier_margin: float = 4.0,
-    n_opt_steps: int = 25,
-    learning_rate: float = 0.08,
+    n_opt_steps: int = 60,
     verify_ift_fd: bool = True,
     verbose: bool = True,
 ) -> KreslingS2LogicResult:
@@ -2116,7 +2116,11 @@ def optimize_kresling_s2_sequential_logic_ift(
       1. Gibbs enthalpy switching ``DD -> CD`` at ``F_c1`` and ``CD -> CC`` at ``F_c2 > F_c1``
          with wrong-order ``DC`` suppressed above ``CD`` for all ``F >= 0``, AND
       2. Kinetic buckling barrier ordering ``Delta U_barrier(DD->CD) < Delta U_barrier(DD->DC)``
-         so story 0 genuinely buckles first under quasi-static compression!
+         so the same story is favored to buckle first by energy and by barrier.
+
+    Branch index bits are stories (bit ``s`` set = story ``s`` collapsed, story 0 at the bottom),
+    so the rightmost letter is the bottom story: ``CD`` (index 2) collapses the top story and
+    ``DC`` (index 1) collapses the bottom story.
     """
     from manifold_chmc.eval.benchmarks import build_kresling_tower_problem
     from manifold_chmc.geometry import make_kresling_tower
@@ -2176,12 +2180,22 @@ def optimize_kresling_s2_sequential_logic_ift(
     chord_l0 = jnp.linalg.norm(q_dep_j[chord_bars[:, 1]] - q_dep_j[chord_bars[:, 0]], axis=-1)
     k_chord_j = jnp.full((len(chord_list),), 200.0, dtype=jnp.float64)
 
-    # Exact kinematic midpoint saddle geometries (twist = 45 deg on story 0 vs story 1)
+    # Rigid-bar paths that collapse one story while the other stays deployed; the story is the
+    # branch's index bit, so each path ends exactly at its own branch state.
     lv = float(np.linalg.norm(branch_states[0].reshape((n_verts, 3))[n_sides] - branch_states[0].reshape((n_verts, 3))[0]))
     tw_mid = 0.5 * (20.0 + tw_col)
-    h_mid = float(np.sqrt(lv * lv - 2.0 * (1.0 - np.cos(np.deg2rad(tw_mid)))))
-    q_sad_cd = jnp.asarray(make_kresling_tower(2, 4, 1.0, [h_mid, 1.55], [tw_mid, 20.0]).vertices.reshape(-1), dtype=jnp.float64)
-    q_sad_dc = jnp.asarray(make_kresling_tower(2, 4, 1.0, [1.55, h_mid], [20.0, tw_mid]).vertices.reshape(-1), dtype=jnp.float64)
+
+    def _collapse_path_state(branch: int, tw: float) -> jnp.ndarray:
+        h_t = float(np.sqrt(lv * lv - 2.0 * (1.0 - np.cos(np.deg2rad(tw)))))
+        hs = [h_t if (branch >> s) & 1 else 1.55 for s in range(2)]
+        tws_s = [float(tw) if (branch >> s) & 1 else 20.0 for s in range(2)]
+        return jnp.asarray(make_kresling_tower(2, 4, 1.0, hs, tws_s).vertices.reshape(-1), dtype=jnp.float64)
+
+    for b in (1, 2):
+        if float(np.max(np.abs(np.asarray(_collapse_path_state(b, tw_col)) - branch_states[b]))) > 1e-8:
+            raise RuntimeError(f"Collapse path for branch {b} does not end at that branch state.")
+    q_sad_dc = _collapse_path_state(1, tw_mid)
+    q_sad_cd = _collapse_path_state(2, tw_mid)
 
     def c_fn(q_flat: jnp.ndarray, _th: jnp.ndarray) -> jnp.ndarray:
         return prob.constraint_fn(q_flat)
@@ -2253,24 +2267,34 @@ def optimize_kresling_s2_sequential_logic_ift(
             g_fd[j] = (lp - lm) / (2.0 * eps)
         ift_fd_err = float(np.max(np.abs(g_ift_np - g_fd)))
 
-    optimizer = optax.chain(optax.clip_by_global_norm(4.0), optax.adam(learning_rate=learning_rate))
-    opt_state = optimizer.init(theta)
-    loss_hist: List[float] = []
+    # Bounded quasi-Newton: with Adam the switching force F_c1 still depended on the step count.
     max_c_res = max(e.constraint_residual for e in eqs)
+    loss_hist: List[float] = []
 
-    for step in range(n_opt_steps):
-        loss_v, grad, us = _compute_loss_and_grad(eqs, theta)
-        loss_hist.append(loss_v)
-        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
-            rel = us - us[0]
-            print(
-                f"[S2 LOGIC step {step:2d}] relU(DD,DC,CD,CC)=[{rel[0]:+.3f}, {rel[1]:+.3f}, {rel[2]:+.3f}, {rel[3]:+.3f}] "
-                f"loss={loss_v:.4f} |g|={float(jnp.linalg.norm(grad)):.3f}"
-            )
-        updates, opt_state = optimizer.update(grad, opt_state, theta)
-        theta = jnp.clip(optax.apply_updates(theta, updates), theta_lo, theta_hi)
-        eqs = [solve_constrained_equilibrium(eqs[i].q_star, theta, u_fn, c_fn) for i in range(4)]
+    def _objective(th_np: np.ndarray):
+        nonlocal eqs, max_c_res
+        th = jnp.asarray(th_np, dtype=jnp.float64)
+        eqs = [solve_constrained_equilibrium(e.q_star, th, u_fn, c_fn) for e in eqs]
         max_c_res = max(max_c_res, *(e.constraint_residual for e in eqs))
+        loss_v, grad, us = _compute_loss_and_grad(eqs, th)
+        return loss_v, np.asarray(grad), us
+
+    def _record(intermediate_result) -> None:
+        loss_hist.append(float(intermediate_result.fun))
+        if verbose and (len(loss_hist) - 1) % 5 == 0:
+            print(f"[S2 LOGIC iter {len(loss_hist):2d}] loss={loss_hist[-1]:.6f}")
+
+    opt = minimize(
+        lambda x: _objective(x)[:2],
+        theta_init,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=list(zip(np.asarray(theta_lo), np.asarray(theta_hi))),
+        callback=_record,
+        options={"maxiter": n_opt_steps, "ftol": 1e-12, "gtol": 1e-7},
+    )
+    theta = jnp.asarray(opt.x, dtype=jnp.float64)
+    _objective(opt.x)  # re-solve the equilibria at the accepted optimum
 
     energies_opt = np.array([float(u_fn(e.q_star, theta)) for e in eqs], dtype=np.float64)
     heights_opt = np.array(
@@ -2280,11 +2304,8 @@ def optimize_kresling_s2_sequential_logic_ift(
     min_d_opt = float(min(min_panel_distance(e.q_star.reshape((n_verts, 3)), pairs) for e in eqs))
     # Scan exact rigid-bar kinematic buckling barriers DD->CD vs DD->DC
     tws = np.linspace(20.0, tw_col, 41)
-    u_path_cd, u_path_dc = [], []
-    for tw in tws:
-        h_t = float(np.sqrt(lv * lv - 2.0 * (1.0 - np.cos(np.deg2rad(tw)))))
-        u_path_cd.append(float(u_fn(jnp.asarray(make_kresling_tower(2, 4, 1.0, [h_t, 1.55], [tw, 20.0]).vertices.reshape(-1)), theta)))
-        u_path_dc.append(float(u_fn(jnp.asarray(make_kresling_tower(2, 4, 1.0, [1.55, h_t], [20.0, tw]).vertices.reshape(-1)), theta)))
+    u_path_dc = [float(u_fn(_collapse_path_state(1, tw), theta)) for tw in tws]
+    u_path_cd = [float(u_fn(_collapse_path_state(2, tw), theta)) for tw in tws]
     bar_cd = float(max(u_path_cd) - energies_opt[0])
     bar_dc = float(max(u_path_dc) - energies_opt[0])
 

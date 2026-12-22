@@ -26,7 +26,18 @@
       "round_trips": 285,
       "rhat_height": 1.0460457964338645,
       "tv_vs_uniform": 0.31899999999999995,
-      "notes": "K=12, beta_min=0.05, 8x1800 rounds (L=6, jitter=0.15, fixed PRNG), 12000 cold samples, R-hat=1.046, swap=[0.57, 0.57, 0.55, 0.55, 0.55, 0.53, 0.52, 0.52, 0.53, 0.52, 0.53]"
+      "notes": "K=12, beta_min=0.05, 8x1800 rounds (L=6, jitter=0.15, fixed PRNG), 12000 cold samples, R-hat=1.046, swap=[0.57, 0.57, 0.55, 0.55, 0.55, 0.53, 0.52, 0.52, 0.53, 0.52, 0.53]",
+      "manifold_laplace_probs": [
+        0.014622157383001625,
+        0.04916365698393443,
+        0.05305534146430583,
+        0.15151043019797691,
+        0.04341814450214631,
+        0.1250807401081439,
+        0.15214561379695846,
+        0.41100391556353255
+      ],
+      "tv_vs_laplace": 0.06048075098456027
     },
     {
       "problem_name": "kresling_s3_n4",
@@ -193,7 +204,7 @@
       "n_branches_found": 1,
       "coverage": 0.125,
       "branch_counts": {
-        "0": 1440,
+        "0": 12000,
         "1": 0,
         "2": 0,
         "3": 0,
@@ -202,13 +213,26 @@
         "6": 0,
         "7": 0
       },
-      "wall_time_s": 13.64422766698408,
-      "max_constraint_residual": 0.11187085894999615,
+      "wall_time_s": 1793.2952551679996,
+      "max_constraint_residual": 0.2489698393865687,
       "max_tangent_residual": null,
-      "min_panel_distance": 0.6058153793662376,
+      "min_panel_distance": 0.5622182338395035,
       "n_self_intersections": 0,
-      "round_trips": 0,
-      "notes": "K=10, rw/swap=12, k_pen=1e+04, swap=[0.33, 0.29, 0.27, 0.29, 0.3, 0.31, 0.29, 0.33, 0.32]"
+      "round_trips": 3,
+      "machine": "Linux x86_64",
+      "rhat_height": 1.106242128300343,
+      "notes": "K=12, beta_min=0.05, 8x1800 rounds, rw/swap=48, k_pen=1e+04, swap=[0.23, 0.21, 0.22, 0.2, 0.21, 0.2, 0.2, 0.2, 0.21, 0.2, 0.21]",
+      "manifold_laplace_probs": [
+        0.014622157383001625,
+        0.04916365698393443,
+        0.05305534146430583,
+        0.15151043019797691,
+        0.04341814450214631,
+        0.1250807401081439,
+        0.15214561379695846,
+        0.41100391556353255
+      ],
+      "tv_vs_laplace": 0.9853778426169985
     },
     {
       "problem_name": "kresling_s3_n4",
@@ -216,25 +240,28 @@
       "n_dofs": 48,
       "n_constraints": 36,
       "n_branches_total": 8,
-      "n_branches_found": 4,
-      "coverage": 0.5,
+      "n_branches_found": 8,
+      "coverage": 1.0,
       "branch_counts": {
-        "0": 27,
-        "1": 1,
-        "2": 2,
-        "3": 0,
-        "4": 3,
-        "5": 0,
-        "6": 0,
-        "7": 0
+        "0": 2099,
+        "1": 94,
+        "2": 164,
+        "3": 46,
+        "4": 178,
+        "5": 1,
+        "6": 43,
+        "7": 5
       },
-      "wall_time_s": 5.917276874999516,
-      "max_constraint_residual": 0.10031392542107098,
+      "wall_time_s": 1959.3743656839997,
+      "max_constraint_residual": 0.17003439096903894,
       "max_tangent_residual": null,
-      "min_panel_distance": 0.0017826396475256953,
+      "min_panel_distance": 0.0015782241479808468,
       "n_self_intersections": 0,
       "round_trips": null,
-      "notes": "R=64, init_std=0.8, conv=17/64, near-branch=33/64"
+      "machine": "Linux x86_64",
+      "n_restarts": 5376,
+      "n_valid_near_branch": 2630,
+      "notes": "R=5376, init_std=0.8, near-branch=2630/5376 (wall-clock matched to PT-CHMC)"
     }
   ]
 }

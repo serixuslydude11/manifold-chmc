@@ -203,5 +203,51 @@
       "n_replays": 1,
       "final_skin": 1.176859825952846
     }
+  ],
+  "convergence_runs": [
+    {
+      "problem_name": "miura_5x5",
+      "n_dofs": 363,
+      "n_chains": 8,
+      "n_samples_per_chain": 480,
+      "burn_in": 120,
+      "n_leapfrog": 18,
+      "step_size": 0.028,
+      "step_jitter": 0.2,
+      "rhat": 1.0280665898235046,
+      "ess": 347.6692223322532,
+      "accept_rate": 0.96171875,
+      "obs_mean": 0.5646906051493636,
+      "obs_std": 0.029110747742767243,
+      "max_constraint_residual": 7.355814846121689e-10,
+      "max_tangent_residual": 1.2554540740339348e-10,
+      "min_panel_distance": 0.26734146995395486,
+      "n_self_intersections": 0,
+      "n_states_checked": 960,
+      "wall_time_s": 6049.705790117994,
+      "machine": "Linux x86_64"
+    },
+    {
+      "problem_name": "miura_6x6",
+      "n_dofs": 507,
+      "n_chains": 8,
+      "n_samples_per_chain": 480,
+      "burn_in": 120,
+      "n_leapfrog": 20,
+      "step_size": 0.0245,
+      "step_jitter": 0.2,
+      "rhat": 1.034258319134318,
+      "ess": 219.48033450146593,
+      "accept_rate": 0.9687499999999999,
+      "obs_mean": 0.5650277844235816,
+      "obs_std": 0.026441542221121467,
+      "max_constraint_residual": 1.54015245001915e-10,
+      "max_tangent_residual": 2.561183487514995e-10,
+      "min_panel_distance": 0.2671080197482811,
+      "n_self_intersections": 0,
+      "n_states_checked": 960,
+      "wall_time_s": 8254.009339559,
+      "machine": "Linux x86_64"
+    }
   ]
 }

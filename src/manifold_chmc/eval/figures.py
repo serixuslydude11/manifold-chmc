@@ -196,7 +196,7 @@ def plot_fig2_branch_discovery(
         short_labels.insert(1, "PT-RW\n(DEO)")
     if "L-BFGS-B (global)" in s1_map and "L-BFGS-B (global)" in s2_map:
         methods.append("L-BFGS-B (global)")
-        short_labels.append("L-BFGS-B\n(R=64)")
+        short_labels.append("L-BFGS-B\n(global)")
     elif "L-BFGS-B (wide multi)" in s1_map and "L-BFGS-B (wide multi)" in s2_map:
         methods.append("L-BFGS-B (wide multi)")
         short_labels.append("L-BFGS-B\n(wide)")
@@ -250,15 +250,16 @@ def plot_fig2_branch_discovery(
     labels_b = ["DD\n(0)", "DC\n(1)", "CD\n(2)", "CC\n(3)"]
     counts = [pt_s2["branch_counts"][str(i)] for i in range(4)]
     total = sum(counts)
-    uniform = total / 4.0
+    laplace = [total * p for p in pt_s2["manifold_laplace_probs"]]
 
     bar_colors = [C_BLUE, C_SKY, C_GREEN, C_ORANGE]
     bars = ax2.bar(labels_b, counts, width=0.55, color=bar_colors, edgecolor=C_DARK, lw=0.8)
-    ax2.axhline(uniform, color=C_DARK, ls="--", lw=1.3, label=f"Equal-1/4 reference ({uniform:.0f})")
-    for bar, c in zip(bars, counts):
+    ax2.scatter(range(4), laplace, marker="D", s=46, color="white", edgecolor=C_DARK, lw=1.5, zorder=5,
+                label=f"Manifold-Laplace prediction (TV = {pt_s2['tv_vs_laplace']:.3f})")
+    for bar, c, lap in zip(bars, counts, laplace):
         ax2.text(
             bar.get_x() + bar.get_width() / 2,
-            c + 14,
+            max(c, lap) + 0.035 * max(counts),
             f"{c}\n({100.0 * c / total:.1f}%)",
             ha="center",
             va="bottom",
@@ -271,7 +272,7 @@ def plot_fig2_branch_discovery(
     ax2.set_ylabel(f"Cold-Replica Samples (total = {total})")
     ax2.set_ylim(0, max(counts) * 1.32)
     ax2.set_title("(B) 2-Story Cold-Replica Occupancy (0 Collisions)")
-    ax2.legend(loc="upper right", frameon=True, framealpha=0.92, fontsize=7.8)
+    ax2.legend(loc="upper left", frameon=True, framealpha=0.92, fontsize=7.8)
 
     # Panel C: Flat DEO replica-exchange swap-rate ladders for S=1 (K=6) & S=2 (K=8)
     def _parse_swaps(notes: str) -> List[float]:
@@ -708,7 +709,7 @@ def plot_fig5_verlet_and_s3(
     if "L-BFGS-B (global)" in s3_map:
         lg = s3_map["L-BFGS-B (global)"]
         base_line = (
-            f"PT-RW & local baselines: 1/8 · L-BFGS-B (R=64): "
+            f"PT-RW & local baselines: ≤1/8 · L-BFGS-B (R={lg['n_restarts']:,}): "
             f"{lg['n_branches_found']}/{lg['n_branches_total']} ({100.0 * lg['coverage']:.0f}%)"
         )
     else:
@@ -879,7 +880,7 @@ def plot_fig6_extensions(
         ax3.set_ylim(0, max(max(t_s), max(t_b)) * 1.42)
     ax3.set_xlabel("Ambient Dimension (DOFs)")
     ax3.set_ylabel("Wall-Clock Runtime (s, 8×120 steps, incl. JIT)")
-    ax3.set_title("(C) Breaking 1,000+ DOFs: RCM-Banded RATTLE")
+    ax3.set_title("(C) Speed Test to 1,083 DOFs: RCM-Banded RATTLE")
     ax3.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=7.0)
 
     fig.tight_layout(w_pad=2.1)
@@ -971,10 +972,10 @@ def plot_fig7_advanced_physics(
     # Shift enthalpy relative to DD(F) so lowest curve is clearly the thermodynamic ground state!
     g_dd = u_opt[0] + f_grid * h_opt[0]
     styles = [
-        ("DD (00)", C_BLUE, "-", 2.3),
-        ("DC (01, suppressed)", C_VERMILION, "--", 1.9),
-        ("CD (10, programmed 1st)", C_GREEN, "-", 2.3),
-        ("CC (11, programmed 2nd)", C_PURPLE, "-", 2.3),
+        ("DD (deployed)", C_BLUE, "-", 2.3),
+        ("DC (bottom story, suppressed)", C_VERMILION, "--", 1.9),
+        ("CD (top story, programmed 1st)", C_GREEN, "-", 2.3),
+        ("CC (both, programmed 2nd)", C_PURPLE, "-", 2.3),
     ]
     for idx, (lbl, col, ls, lw) in enumerate(styles):
         g_rel = (u_opt[idx] + f_grid * h_opt[idx]) - g_dd
