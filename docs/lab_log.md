@@ -397,3 +397,16 @@
   - The plan was `240` samples. `miura_5x5` was at `R-hat = 1.053` thereso both sheets were extended once to `480`.
 - **`867` and `1,083` DOFs:** long runs were stopped early at `72` and `24` samples (`R-hat = 1.25` and `2.48`). Those sizes stay `120`-step speed testswith no convergence claim.
 - **Colab notebook:** both GPU benchmark cells would have crashed after sampling (missing vertex count in `check_self_intersections`and a `round_trips` field that does not exist). Fixedand cells 1-11 now run on CPU at the small smoke-test sizes. The GPU sizes have not been run. The `miura_9x9` cell uses `n_leapfrog=6`a much shorter trajectory than the converged `363`/`507`-DOF runsso it may need about `27`.
+
+---
+
+## 2026-12-23 — `1,083`-DOF Convergence Run (GPUthen CPU) and 4-Story Tower
+
+- **`miura_9x9` (`1,083` DOFs)three attempts after the CPU run stopped at `24` samples (`R-hat = 2.48`entry above):**
+  - Run 1 (Colab T4step size `0.0185``L = 27`): `R-hat = 1.350` at `168` samples. Stoppedbecause the folding mode moved too little per sample.
+  - Run 2 (Colab T4step size `0.034``L = 27`): `R-hat = 1.124``ESS = 92` at `240` samples. Not convergedand its checkpoint was lost when the browser session restarted.
+  - Run 3 (step size `0.034``L = 90``16` chains`24` warm-up samples discarded before counting): planned length `240` samplesnot extended. The free Colab GPU limit ended the session at `84` samples (`R-hat = 1.006`). The same chains were continued from that checkpoint on CPU for the last `156`.
+- **Run 3 result (burn-in `60`):** `R-hat = 1.0042``ESS = 1980``acc = 0.928``|c| = 9.96e-10``min_d = 0.2618``0` hits in `1,168` states. The two machines are mixedso this run gives no speed comparison.
+- **4-story Kresling tower (`S = 4``60` DOFs`src/manifold_chmc/eval/kresling_s4.py`CPU):** the planned `8` chains × `1,800` rounds stood at `R-hat = 1.079`. The final run is `24` chains × `5,000` rounds (burn-in `1,000`): `16/16` branches`R-hat = 1.020``TV = 0.048` vs. manifold Laplace`1,729` round trips`|c| = 1.0e-11``min_d = 0.0559``0` hits in `24,000` states. No baselines were run on this tower.
+- **`867` DOFs:** still only a `120`-step speed testwith no convergence claim.
+- **Cardstock fold test:** not done yetso there is no measured value.

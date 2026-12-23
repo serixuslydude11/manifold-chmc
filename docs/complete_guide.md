@@ -95,8 +95,9 @@ manifold-chmc/
 │   ├── complete_guide.md                   # THIS FILE: exhaustive guide to literally everything in the folder & further tasks
 │   ├── phase4_benchmarks.json              # Verified converged 12->243 DOF scaling50x matched check & S=1/2 9-method branches
 │   ├── penalty_sweep.json                  # Verified converged k_pen = 1e4 -> 1e10 RW-MCMC collapse sweep vs RATTLE-CHMC
-│   ├── high_dof_verlet_scaling.json        # 243 -> 1,083 DOF timings + 363/507 DOF convergence runs
+│   ├── high_dof_verlet_scaling.json        # 243 -> 1,083 DOF timings + 363/507/1,083 DOF convergence runs
 │   ├── kresling_s3_branches.json           # Verified 3-story (48 DOFs8 branches12,000 samples285 RTR-hat=1.046) coverage
+│   ├── kresling_s4_branches.json           # Verified 4-story (60 DOFs16 branches96,000 samples1,729 RTR-hat=1.020) coverage
 │   └── asymmetric_kresling.json            # Verified asymmetric ring-coupled 2-story Kresling entropic stabilization benchmark
 │
 ├── notebooks/
@@ -264,14 +265,15 @@ Run anytime with `.venv/bin/pytest -v -s` (strict `float64`):
 - **Archived Experimental JSONs (`docs/` & `exports/`):**
   - [`docs/phase4_benchmarks.json`](phase4_benchmarks.json): Full converged `12 → 243` DOF scaling sweep (`8 × 1000``R-hat <= 1.016`)`10×`/`50×` matched-wall-time `RW-MCMC` check`scaling_120step_timing` baselineand `S=1`/`S=2` 9-method branch coverage.
   - [`docs/penalty_sweep.json`](penalty_sweep.json): Converged penalty-matched `RW-MCMC` collapse (`k_pen = 1e4..1e10``R-hat = 1.006`) vs. `RATTLE-CHMC`.
-  - [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json): Exact Verlet (`243 → 507` DOFs) plus analytical sparse Gram + RCM-banded Cholesky timings (`507 → 867 → 1,083` DOFs)and the `363`/`507`-DOF convergence runs. The `867`- and `1,083`-DOF rows are speed tests only.
+  - [`docs/high_dof_verlet_scaling.json`](high_dof_verlet_scaling.json): Exact Verlet (`243 → 507` DOFs) plus analytical sparse Gram + RCM-banded Cholesky timings (`507 → 867 → 1,083` DOFs)and the `363`/`507`/`1,083`-DOF convergence runs. The `867`-DOF sheet has only a speed test.
   - [`docs/kresling_s3_branches.json`](kresling_s3_branches.json): 9-method branch coverage on the 3-story (`48`-DOF`8`-branch) Kresling tower (`PT-CHMC K=12`: `8/8``285` round trips across `12,000` cold samplesconverged `R-hat = 1.046`).
+  - [`docs/kresling_s4_branches.json`](kresling_s4_branches.json): `PT-CHMC` on the 4-story (`60`-DOF`16`-branch) Kresling tower (`K=14`: `16/16``1,729` round trips`96,000` cold samples`R-hat = 1.020``TV = 0.048` vs. manifold Laplace). No baselines were run on this tower.
   - [`docs/asymmetric_kresling.json`](asymmetric_kresling.json): Asymmetric ring-coupled 2-story Kresling tower proving curved-manifold entropic stabilization (both directions converged `R-hat = 1.035 / 1.030``TV = 0.017` vs. manifold Laplace).
   - [`exports/phase5_results.json`](../exports/phase5_results.json)[`exports/stent_design_results.json`](../exports/stent_design_results.json)[`exports/contact_baseline_comparison.json`](../exports/contact_baseline_comparison.json)& [`exports/advanced_physics_results.json`](../exports/advanced_physics_results.json): Full per-iteration optimization tracesnon-tautological same-thick-physics evaluationshead-to-head quadratic vs. IPC contact sweepsIPC dry Coulomb friction hysteresis60-DOF NiTi thermal stent`S=2` sequential logicand SVG/STL export metadata.
 - **FabricationPresentation & Visualization Outputs (`exports/`):**
   - **5 printable `.svg` cardstock templates** (`max_length_error <= 1.33e-15`)**7-page 1:1 calibrated `cardstock_print_pack.pdf`****9 watertight `.stl` meshes** (all verified `is_watertight == True`)**6 interactive Plotly `.html` animations/viewers** (incl. `niti_thermal_stent_deployment.html`)**7 publication figures** (`exports/figures/fig1..fig7.{png,svg}`)**offline 16-slide HTML deck (`presentation_deck.html`)****48"×36" tri-fold ISEF poster (`poster_48x36.{pdf,png,svg}`)****Overleaf bundle (`paper_overleaf.zip`)**and **styled paper preview (`paper_preview.html`)**.
 - **Interactive GPU Notebook (`notebooks/`):**
-  - [`notebooks/manifold_chmc_colab.ipynb`](../notebooks/manifold_chmc_colab.ipynb): 14-cell notebook (7 AST-verified Python cells) supporting both local CPU and free Google Colab GPU (auto-enabling a long `1,083`-DOF `miura_9x9` convergence testnot yet runand `S=4` `16`-branch Kresling GPU sweeps plus zip-downloading `exports/`).
+  - [`notebooks/manifold_chmc_colab.ipynb`](../notebooks/manifold_chmc_colab.ipynb): 14-cell notebook (7 AST-verified Python cells) supporting both local CPU and free Google Colab GPU (auto-enabling the long `1,083`-DOF `miura_9x9` convergence test and the `S=4` `16`-branch Kresling run plus zip-downloading `exports/`).
 
 ---
 
@@ -284,9 +286,11 @@ Run anytime with `.venv/bin/pytest -v -s` (strict `float64`):
 | **Phase 3 Hausdorff Measure (Ellipse)** | `CHMC = 1.5683``PT = 1.5719` vs. exact `1.5589` (angle-unif `2.0000`) | `max\|c\| < 1e-6``max\|Jp\| < 1e-6` | `tests/test_phase3_parallel_tempering.py` |
 | **Converged Scaling (`12 → 243` DOFs)** | **`R-hat = 1.002–1.016`** (`RW`: `1.68–3.00`); `ESJD/s` **`51.7–415.1×`** higher on all 7 sizes; `ESS_ref/s` **`3.0–19.4×`** higher on 6/7 (`6.2×` at `50×` matched `miura_1x1`) | `max\|c\| ≤ 1.6e-10` (`≤1e-11` on 6/7)`0` collisions | `docs/phase4_benchmarks.json` |
 | **Long Runs (`363` and `507` DOFs)** | **`R-hat = 1.028` / `1.034`**`ESS = 348` / `219` (`8` chains × `480` samplesburn-in `120`) | `max\|c\| ≤ 7.4e-10``0` collisions | `docs/high_dof_verlet_scaling.json` |
+| **Long Run (`1,083` DOFs)** | **`R-hat = 1.004`**`ESS = 1980` (`16` chains × `240` samplesburn-in `60``L = 90`; `84` samples per chain on a T4 GPU`156` on CPU) | `max\|c\| ≤ 1.0e-09``0` collisions in `1,168` states | `docs/high_dof_verlet_scaling.json` |
 | **Converged Penalty-Matched Collapse** | `RW` spread collapses **`14,247×`**`ESJD/s` **`8.52×10⁷×`** at `k=1e10` vs. `CHMC` (`R-hat = 1.006`) | `RW` drift `4.17e-5` still `4.18e6×` looser than CHMC | `docs/penalty_sweep.json` |
-| **RCM-Banded Sparse-Verlet speed test (`507 → 1,083` DOFsconvergence not established above `507`)** | Overtakes dense `O(M³)` at `M = 806` (`1.29×`); **`1,083` DOFs (`734,761` pairs pruned `23.4×`): `123.1s` (`1.29×`)** | `acc = 0.975``max\|c\| = 1.98e-11``0` hits | `docs/high_dof_verlet_scaling.json` |
+| **RCM-Banded Sparse-Verlet speed test (`507 → 1,083` DOFs`120` steps)** | Overtakes dense `O(M³)` at `M = 806` (`1.29×`); **`1,083` DOFs (`734,761` pairs pruned `23.4×`): `123.1s` (`1.29×`)** | `acc = 0.975``max\|c\| = 1.98e-11``0` hits | `docs/high_dof_verlet_scaling.json` |
 | **9-Method Branch Discovery (`S=123`)** | **`PT-CHMC (DEO)`:** `2/2``4/4`**`8/8 (100%)`** (`12,000` cold samples**`R-hat = 1.046`** on `S=3`) vs. budget-matched `PT-RW-MCMC` `1/21/41/8` (`0 / 19 / 3` RT). Budget-matched global `L-BFGS-B` also finds `2/24/48/8` (`42–51%` fail) but gives no occupancies; `PT-CHMC` matches Laplace to `TV = 0.040` (`S=2`) and `0.061` (`S=3`) | `123 / 811 / 285` round trips`max\|c\| ≤ 1.0e-11``0` hits | `docs/phase4_benchmarks.json``docs/kresling_s3_branches.json` |
+| **4-Story Tower (`S=4`60 DOFs)** | **`PT-CHMC (DEO)`:** **`16/16`**`R-hat = 1.020``TV = 0.048` vs. Laplace (`24` chains × `5,000` roundsburn-in `1,000`) | `1,729` round trips`max\|c\| = 1.0e-11``0` hits in `24,000` states | `docs/kresling_s4_branches.json` |
 | **Asymmetric Coupled 2-Story Kresling** | Converged bidirectional `PT-CHMC` (**`init DD R-hat = 1.035``init CC R-hat = 1.030`**`335/335` RT`TV_bidir = 0.048`) matches manifold Laplace to **`TV = 0.017`**giving max-energy `CC` a `2.55×` entropic boost (`36.1%` vs Laplace `37.0%`) overtaking `DD`/`DC` and rivaling minimum `CD` (`42.7%`) | Energy-only fails (`TV = 0.219`); budget-matched `PT-RW-MCMC` `2/4``L-BFGS-B` `4/4` (`45%` fail) | `docs/asymmetric_kresling.json` |
 | **Kresling Free-Energy Programming** | Independent validation `P_col: 0.618 → 0.852` (target `0.80`) | `min_d = 0.0910``max\|c\| = 1.00e-11``0` hits | `exports/phase5_results.json` |
 | **Kresling IFT + Same-Thick-Physics Eval** | Zero inverts (`+174.5°`); in identical `kappa=500` physics`theta_zero` gives `ΔU=+64.6` (loss `+2,088`) vs. `theta_IPC` `ΔU=-0.11` (`570×` tighterloss `-0.985`) | IFT vs. FD `max_err = 1.126e-08`; `max\|c\| ≤ 4.9e-15` | `exports/phase5_results.json` |
@@ -311,6 +315,7 @@ PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.benchmarks --mode all -
 
 # 2a. Long 363/507-DOF convergence runs: see the usage notes at the top of src/manifold_chmc/eval/high_dof_runs.py
 # 2b. Budget-matched S=2S=3 and asymmetric tower reruns: see the usage notes at the top of src/manifold_chmc/eval/tower_reruns.py
+# 2c. 4-story 16-branch run: see the usage notes at the top of src/manifold_chmc/eval/kresling_s4.py
 
 # 3. Run converged penalty-matched RW-MCMC collapse sweep (k_pen = 1e4 -> 1e10)
 PYTHONPATH=src .venv/bin/python -u -m manifold_chmc.eval.benchmarks --mode penalty --out-json docs/penalty_sweep.json
@@ -343,8 +348,8 @@ Everything in the core computational research engine and all 7 extension/present
 
 ### Track 3 — GPU Scaling Sweeps via Free Google Colab
 - Upload the local folder to Google Colab (T4/L4 GPU) and run [`notebooks/manifold_chmc_colab.ipynb`](../notebooks/manifold_chmc_colab.ipynb) to push:
-  - Long-chain convergence tests (target $\hat{R} < 1.05$not yet run) at `867` and `1,083` DOFs (`miura_8x8``miura_9x9`) using our completed `run_sparse_verlet_chmc_chains(...gram_solver="banded_cholesky")` with `n_chains = 32–64`.
-  - **4-story Kresling tower (`S = 4``60` DOFs`2^4 = 16` disconnected topological branches)** with `PT-CHMC (DEOK = 14)` to demonstrate exponential multi-stable discovery up to 16 states!
+  - **Long `1,083`-DOF run (`miura_9x9`)**: done (`R-hat = 1.004`)partly on a free Colab T4 and partly on CPU. The full run needs about `4.5` hours on a T4which is more than the free limit gave us. The `867`-DOF sheet (`miura_8x8`) still has no long run.
+  - **4-story Kresling tower (`S = 4``60` DOFs`2^4 = 16` disconnected topological branches)** with `PT-CHMC (DEOK = 14)`: done on CPU (`16/16` branches`R-hat = 1.020`)so the GPU cell is an optional repeat.
 
 ### Track 4 — Next-Generation Linear Algebra (`2,000–10,000+` DOFs)
 - Analytical sparse bar-gauge Gram assembly + Reverse Cuthill–McKee (RCM) pure-JAX banded $O(M b^2)$ Cholesky is **already implemented and timed up to `1,083` DOFs** (`miura_9x9``1,014` constraints`bw = 60``734,761` pairs pruned `23.4×` in `123.1s``1.29×` faster than dense Cholesky`|c| = 1.98e-11``0` collisions).

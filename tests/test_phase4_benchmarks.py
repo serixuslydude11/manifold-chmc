@@ -203,7 +203,7 @@ def test_scaling_problems_12_to_243_dofs_and_compact_runner(tmp_path):
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert len(loaded["scaling"]) == 6
 
-    # Long 363/507-DOF runs: merge() pools both halves; the archive holds no 867/1,083-DOF convergence claim
+    # Long 363/507/1,083-DOF runs: merge() pools both halves; the archive holds no 867-DOF convergence claim
     rng = np.random.default_rng(0)
     for part in range(2):
         np.savez(
@@ -217,7 +217,7 @@ def test_scaling_problems_12_to_243_dofs_and_compact_runner(tmp_path):
     assert merged["kept"] == 1 and (row["n_dofs"], row["n_chains"], row["burn_in"]) == (363, 8, 100)
     assert row["rhat"] > 2.0 and row["n_self_intersections"] == 1 and row["n_states_checked"] == 800
     archived = json.loads(Path("docs/high_dof_verlet_scaling.json").read_text(encoding="utf-8"))["convergence_runs"]
-    assert [r["n_dofs"] for r in archived] == [363, 507]
+    assert [r["n_dofs"] for r in archived] == [363, 507, 1083]
     assert all(r["rhat"] < 1.05 and r["n_self_intersections"] == 0 and r["max_constraint_residual"] < 1e-8 for r in archived)
 
 
@@ -363,3 +363,7 @@ def test_tower_reruns_laplace_and_archived_rows_are_budget_matched():
         assert ladder(pt) == ladder(rw)
         assert lb["n_restarts"] >= 2000
         assert pt["rhat_height"] < 1.05 and pt["tv_vs_laplace"] < 0.10
+
+    (s4,) = json.loads(Path("docs/kresling_s4_branches.json").read_text(encoding="utf-8"))["branches_s4"]
+    assert s4["n_branches_found"] == 16 and s4["rhat_height"] < 1.05 and s4["n_self_intersections"] == 0
+    assert np.allclose(manifold_laplace_probs(4), s4["manifold_laplace_probs"], atol=1e-6)

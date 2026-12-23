@@ -258,7 +258,7 @@ def build_presentation_deck_html(
           <h2>5. Exact Verlet Broad-Phase &amp; 3-Story 8-Branch Snapping Discovery</h2>
           <img class="fig-img" src="{f5}" alt="Figure 5: Verlet scaling and 3-story tower"/>
           <div class="takeaway-row">
-            <span><b>Triangle-inequality exact Verlet replay:</b> 4.9× faster at 243 DOFs · 507 DOFs in 61.5s · long runs converge at 363/507 DOFs (R&#770; = {conv[363]:.3f}/{conv[507]:.3f})</span>
+            <span><b>Triangle-inequality exact Verlet replay:</b> 4.9× faster at 243 DOFs · 507 DOFs in 61.5s · long runs converge at 363/507/1,083 DOFs (R&#770; = {conv[363]:.3f}/{conv[507]:.3f}/{conv[1083]:.3f})</span>
             <span><b>3-Story Kresling (8 branches):</b> PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, 0 hits) vs. {tw['rw_s3']} PT-RW &amp; {tw['lb_s3']} L-BFGS-B at matched run time (R={tw['lb_r_s3']})</span>
           </div>
         </section>""",
@@ -318,7 +318,7 @@ def build_presentation_deck_html(
           <div class="takeaway-row">
             <span><b>Asymmetric 2-story Kresling:</b> PT-CHMC ({asym_pool}%) matches Laplace ({asym_lap}%, TV={asym['pooled_vs_laplace_tv_distance']:.3f}, R&#770;≤{max(asym['pt_chmc_from_deployed']['rhat_height'], asym['pt_chmc_from_highest']['rhat_height']):.3f})</span>
             <span><b>Quad vs. C² IPC:</b> IPC beats quadratic penalty sweep on Kresling stroke &amp; 26× safer hot PT-CHMC clearance</span>
-            <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune, speed test only)</span>
+            <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune, 120-step speed test); long run converges (R&#770; = {conv[1083]:.3f})</span>
           </div>
         </section>""",
         # Slide 11: Figure 7 (Advanced Physics & Programmable Logic)
@@ -352,7 +352,7 @@ def build_presentation_deck_html(
               <h3>Verified Mathematical Guarantees</h3>
               <ul>
                 <li><b>Automated pytest suite (43/43):</b> 100% passing in strict <code>float64</code> (check_grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff &amp; jitter unbiasedness, DEO detailed balance, KKT-IFT, Verlet &amp; RCM-banded Cholesky).</li>
-                <li><b>Zero external datasets · $0 budget:</b> All experiments run locally on Apple Silicon CPU (with turnkey Colab GPU notebook for a 1,083-DOF convergence test &amp; S=4 16-branch sweeps, not yet run).</li>
+                <li><b>Zero external datasets · $0 budget:</b> Everything runs on ordinary CPUs, plus one free Colab GPU session for part of the 1,083-DOF run.</li>
                 <li><b>Full transparency:</b> Every figure reads strictly from archived JSON outputs.</li>
               </ul>
             </div>
@@ -361,7 +361,7 @@ def build_presentation_deck_html(
               <ul>
                 <li><b>Physical tabletop test:</b> Ready-to-print 1:1 calibrated PDF &amp; blind checklist prepared; measurements pending build.</li>
                 <li><b>Further mechanics:</b> Cyclic crease visco-plastic fatigue &amp; multi-ring flared stents.</li>
-                <li><b>Large sheets:</b> 867 and 1,083 DOFs are speed tests only, convergence not established. Next: GPU execution via Colab notebook + multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
+                <li><b>Large sheets:</b> converged at 1,083 DOFs; 867 DOFs is a speed test only, and larger sheets are untested. Next: multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
               </ul>
             </div>
           </div>

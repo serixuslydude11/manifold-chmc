@@ -248,6 +248,29 @@
       "n_states_checked": 960,
       "wall_time_s": 8254.009339559,
       "machine": "Linux x86_64"
+    },
+    {
+      "problem_name": "miura_9x9",
+      "n_dofs": 1083,
+      "n_chains": 16,
+      "n_samples_per_chain": 240,
+      "burn_in": 60,
+      "n_leapfrog": 90,
+      "step_size": 0.034,
+      "step_jitter": 0.2,
+      "rhat": 1.0041748622275903,
+      "ess": 1980.0763271277765,
+      "accept_rate": 0.9278645833333332,
+      "obs_mean": 0.5670283225434137,
+      "obs_std": 0.021533827916587485,
+      "max_constraint_residual": 9.961079738829426e-10,
+      "max_tangent_residual": 4.847105355976211e-10,
+      "min_panel_distance": 0.2618527296815948,
+      "n_self_intersections": 0,
+      "n_states_checked": 1168,
+      "wall_time_s": 160944.45265305997,
+      "machine": "Linux x86_64, Tesla T4 (first 84 samples per chain); Linux x86_64 CPU (last 156)",
+      "note": "The free Colab GPU limit ended the GPU part at 84 samples; the same 16 chains were continued from that checkpoint in 4 CPU processes. wall_time_s adds both parts."
     }
   ]
 }
