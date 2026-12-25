@@ -85,6 +85,6 @@
     <line x1="12.00" y1="111.00" x2="62.00" y2="111.00" stroke="#222222" stroke-width="0.5"/>
     <line x1="12.00" y1="109.80" x2="12.00" y2="112.20" stroke="#222222" stroke-width="0.5"/>
     <line x1="62.00" y1="109.80" x2="62.00" y2="112.20" stroke="#222222" stroke-width="0.5"/>
-    <text x="12.00" y="115.50">Finite-Thickness IPC+IFT Stent (Area -35.8%, d=0.246)  |  50 mm  |  Red: Cut  |  Blue --: Mountain  |  Green -.-: Valley</text>
+    <text x="12.00" y="115.50">Waterbomb stent designed for 0.3 mm cardstock, crimped state  |  50 mm  |  Red: Cut  |  Blue --: Mountain  |  Green -.-: Valley</text>
   </g>
 </svg>

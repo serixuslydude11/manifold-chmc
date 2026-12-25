@@ -565,13 +565,16 @@ def export_cardstock_print_pack_pdf(
     Uses full-bleed ``matplotlib`` axes mapped strictly to physical page millimeters
     (``xlim=[0, page_width_mm]``, ``ylim=[0, page_height_mm]``) so printing at **100% / Actual
     Size** avoids browser SVG scaling errors. Includes:
-      - Page 1: Protocol cover sheet, cut/score legend, measurement table & blind Specimen A/B key.
+      - Page 1: Protocol cover sheet, cut/score legend & measurement table.
       - Page 2: Specimen A (blind label, exact 1:1 mm scale = 40 mm/unit) + 50 mm & 100 mm rulers.
       - Page 3: Specimen B (blind label, exact 1:1 mm scale = 40 mm/unit) + 50 mm & 100 mm rulers.
       - Page 4: Miura-ori 2x2 auxetic sheet (exact 1:1 mm scale = 40 mm/unit).
-      - Page 5: 60-DOF IPC+IFT Waterbomb Stent (single-sheet 70% scale = 28 mm/unit, no seam).
-      - Pages 6-7: 60-DOF IPC+IFT Waterbomb Stent (full 1:1 scale = 40 mm/unit, 2-page tiled
+      - Page 5: 60-DOF Waterbomb Stent (single-sheet 70% scale = 28 mm/unit, no seam).
+      - Pages 6-7: 60-DOF Waterbomb Stent (full 1:1 scale = 40 mm/unit, 2-page tiled
         with alignment registration crosshairs).
+      - Page 8: Key to Specimens A/B with the model predictions, to be read after measuring.
+
+    The key takes its numbers from ``phase5_json``, so it always matches the printed patterns.
     """
     import json
     import matplotlib
@@ -605,6 +608,11 @@ def export_cardstock_print_pack_pdf(
 
     q_zero = _kresling_q_from_theta(p5["ift_zero_thickness"]["theta_opt"])
     q_thick = _kresling_q_from_theta(p5["ift_finite_thickness"]["theta_opt"])
+
+    # The stent design changes hinge rest angles only, so its cut pattern is the base pattern.
+    r_dep = p5["stent_ift_finite"]["r_max_dep"]
+    r_crimp = p5["stent_ift_finite"]["r_max_crimped"]
+    stent_area = p5["stent_ift_finite"]["area_compaction_pct"]
 
     w_in = page_width_mm / 25.4
     h_in = page_height_mm / 25.4
@@ -737,7 +745,7 @@ def export_cardstock_print_pack_pdf(
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with PdfPages(out_path) as pdf:
-        # Page 1: Cover Sheet, Protocol & Blind Key
+        # Page 1: Cover Sheet & Protocol
         fig, ax = _new_mm_page()
         ax.add_patch(mpatches.Rectangle((12.0, 12.0), page_width_mm - 24.0, page_height_mm - 24.0,
                                         fill=False, edgecolor="#0072B2", lw=1.4))
@@ -753,19 +761,21 @@ def export_cardstock_print_pack_pdf(
             "3. Pre-Score: Using a ruler + empty ballpoint pen, score dashed BLUE (mountain) folds on the printed OUTER face,",
             "   and dash-dot GREEN (valley) folds on the reverse INNER face (pin-prick vertices through to locate inner lines).",
             "4. Assemble: Pre-fold every crease to ~45°, roll cylindrical specimens into tubes, glue the grey trapezoidal tab inside the seam.",
-            "5. Blind Compression Test: Compress Specimen A and Specimen B axially between two flat hardcover books.",
-            "   Record deployed height h_dep, collapsed height h_col, snap vs. jam behavior, and photo-document side-by-side.",
+            "5. Blind Compression Test: Press Specimen A and Specimen B between two flat hardcover books. The top must be free to turn:",
+            "   while you press, turn it about a quarter turn in the direction that pulls the diagonal creases tight.",
+            "   Record h_dep, h_col, whether it latches, and any buckling or tearing.",
+            "6. Do not open the last page (the specimen key) until every measurement is written down.",
         ]
         yy = page_height_mm - 41.0
         for line in instructions:
             ax.text(18.0, yy, line, fontsize=8.3, color="#222222", va="top")
             yy -= 6.5
 
-        ax.text(18.0, yy - 4.0, "TABLETOP MEASUREMENT LOG (record before checking blind key below):",
+        ax.text(18.0, yy - 4.0, "TABLETOP MEASUREMENT LOG (fill in before you read the specimen key on Page 8):",
                 fontsize=9.0, fontweight="bold", color="#111111", va="top")
         ty = yy - 12.0
         cols = [18.0, 62.0, 102.0, 142.0, 185.0, 260.0]
-        headers = ["Specimen", "h_dep / D_dep (mm)", "h_col / D_crimp (mm)", "Snaps / Jams?", "Notes / Observations"]
+        headers = ["Specimen", "h_dep / D_dep (mm)", "h_col / D_crimp (mm)", "Latches? Damage?", "Notes / Observations"]
         ax.plot([18.0, 260.0], [ty + 2.0, ty + 2.0], color="#222222", lw=1.0)
         for cx, h in zip(cols[:-1], headers):
             ax.text(cx + 1.5, ty, h, fontsize=7.8, fontweight="bold", va="top", color="#111111")
@@ -782,16 +792,6 @@ def export_cardstock_print_pack_pdf(
             ax.plot([18.0, 260.0], [ry - 7.5, ry - 7.5], color="#CCCCCC", lw=0.6)
             ry -= 9.5
 
-        ax.add_patch(mpatches.Rectangle((18.0, 32.0), page_width_mm - 36.0, 24.0,
-                                        facecolor="#FFF7EC", edgecolor="#E69F00", lw=1.0))
-        ax.text(22.0, 52.5, "BLIND SPECIMEN KEY (fold & measure Pages 2–3 first to avoid bias):",
-                fontsize=8.5, fontweight="bold", color="#222222", va="top")
-        ax.text(22.0, 46.0,
-                "• Specimen A (Page 2) = Zero-Thickness Baseline (kappa=0, 8M / 0V creases) — model predicts JAMMING / buckling under compression.",
-                fontsize=8.0, color="#222222", va="top")
-        ax.text(22.0, 39.5,
-                "• Specimen B (Page 3) = Finite-Thickness IPC+IFT (d_hat=0.16, kappa=500, 4M / 4V creases) — model predicts CLEAN BISTABLE SNAPPING (h: ~63 → 43 mm).",
-                fontsize=8.0, color="#222222", va="top")
         _draw_calibration_bar(ax, 18.0, 21.0)
         pdf.savefig(fig)
         plt.close(fig)
@@ -817,8 +817,11 @@ def export_cardstock_print_pack_pdf(
         # Page 5: Waterbomb Stent single-sheet 70% scale (28 mm/unit) — zero seam!
         _draw_pattern_page(
             pdf, stent_wb4, None, scale_mm=28.0, glue_tab_mm=6.5,
-            header="Page 5 — 60-DOF Waterbomb Cylindrical Stent (IPC+IFT, Single-Sheet 70% Scale = 28 mm/unit)",
-            subtitle="Fits cleanly on one US Letter sheet with zero tiling seam. Expected outer diameter compaction: ~78 mm → ~62 mm (-35.8% area).",
+            header="Page 5 — 60-DOF Waterbomb Cylindrical Stent (Single-Sheet 70% Scale = 28 mm/unit)",
+            subtitle=(
+                "Fits on one US Letter sheet with no tiling seam. Model prediction for the outer diameter: "
+                f"{56.0 * r_dep:.0f} mm → {56.0 * r_crimp:.0f} mm (−{stent_area:.0f}% cross-section area)."
+            ),
         )
         # Pages 6 & 7: Waterbomb Stent full 1:1 scale (40 mm/unit), tiled cleanly at x = 165 mm
         _draw_pattern_page(
@@ -831,9 +834,42 @@ def export_cardstock_print_pack_pdf(
         _draw_pattern_page(
             pdf, stent_wb4, None, scale_mm=40.0, glue_tab_mm=8.0,
             header="Page 7 — 60-DOF Waterbomb Stent (Full 1:1 Scale = 40 mm/unit, RIGHT HALF 2/2)",
-            subtitle="Full-scale tiled print: align x = 165 mm registration crosshairs with Page 6 (expected outer diameter ~111 mm → ~89 mm).",
+            subtitle=(
+                "Full-scale tiled print: align x = 165 mm registration crosshairs with Page 6 "
+                f"(model prediction for the outer diameter: {80.0 * r_dep:.0f} mm → {80.0 * r_crimp:.0f} mm)."
+            ),
             x_window_mm=(155.0, 360.0),
             reg_x_mm=165.0,
         )
+
+        # Page 8: Specimen key, kept off the cover sheet so the test stays blind
+        fig, ax = _new_mm_page()
+        ax.text(18.0, page_height_mm - 20.0, "Page 8 — Specimen Key (read only after every measurement is written down)",
+                fontsize=13.0, fontweight="bold", color="#0072B2", va="top")
+        yy = page_height_mm - 36.0
+        for name, key, label in (
+            ("Specimen A (Page 2)", "theta_zero_in_thick_physics", "designed with no panel contact in the model"),
+            ("Specimen B (Page 3)", "theta_ipc_in_thick_physics", "designed with panel contact for 0.3 mm cardstock"),
+        ):
+            ev, path = p5["kresling_same_thick_physics_eval"][key], p5["kresling_snap_paths"][key]
+            ax.text(18.0, yy, f"{name}: {label}", fontsize=10.0, fontweight="bold", color="#111111", va="top")
+            for line in (
+                f"Model height: {40.0 * ev['h_dep']:.1f} mm deployed, {40.0 * ev['h_col']:.1f} mm collapsed. Both states are stable in the model.",
+                f"Energy of the collapsed state above the deployed state: {ev['energy_gap']:+.2f} model units.",
+                f"Energy needed to snap it closed: {path['barrier_to_collapse']:.0f} model units.",
+                f"Largest stretch of a diagonal crease while it snaps: {100.0 * path['max_diagonal_stretch']:.0f}%.",
+            ):
+                yy -= 7.0
+                ax.text(24.0, yy, line, fontsize=9.0, color="#222222", va="top")
+            yy -= 14.0
+        for line in (
+            "Prediction to test: A is harder to close than B.",
+            "Limit of the model: the panels in the model can stretch and cannot tear or buckle. Real cardstock stretches only a few percent,",
+            "so either specimen may crumple or tear before it snaps. Write that down as the result if it happens.",
+        ):
+            ax.text(18.0, yy, line, fontsize=9.0, color="#222222", va="top")
+            yy -= 7.0
+        pdf.savefig(fig)
+        plt.close(fig)
 
     return out_path

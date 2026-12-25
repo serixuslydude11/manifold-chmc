@@ -1,0 +1,70 @@
+{
+  "note": "States of repeated runs (same seeds as the archived runs), checked for touching and for crossed panels. For five of the seven smaller sheets the repeat gives the archived R-hat and ESS. For miura_3x2 and miura_3x3 rounding differences make the chains drift apart (repeat R-hat 1.002 and 1.014). The 363- and 507-DOF runs repeat only the first 96 samples of each chain.",
+  "sheets_12_to_243_dofs": [
+    {
+      "problem_name": "hinge_1",
+      "n_dofs": 12,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    },
+    {
+      "problem_name": "miura_1x1",
+      "n_dofs": 27,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    },
+    {
+      "problem_name": "miura_1x2",
+      "n_dofs": 45,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    },
+    {
+      "problem_name": "miura_2x2",
+      "n_dofs": 75,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    },
+    {
+      "problem_name": "miura_3x2",
+      "n_dofs": 105,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    },
+    {
+      "problem_name": "miura_3x3",
+      "n_dofs": 147,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    },
+    {
+      "problem_name": "miura_4x4",
+      "n_dofs": 243,
+      "n_states_checked": 6400,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 800
+    }
+  ],
+  "sheets_363_and_507_dofs": [
+    {
+      "problem_name": "miura_5x5",
+      "n_dofs": 363,
+      "n_states_checked": 192,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 96
+    },
+    {
+      "problem_name": "miura_6x6",
+      "n_dofs": 507,
+      "n_states_checked": 192,
+      "n_crossed_or_touching": 0,
+      "n_samples_per_chain": 96
+    }
+  ]
+}

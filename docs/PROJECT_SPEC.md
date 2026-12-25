@@ -3,7 +3,7 @@
 ## 1. Mission & Differentiation (2025–2026 SOTA & ISEF Overlap Guard)
 - **Critical Differentiation:** Plain random-walk MCMC on zero-thickness origami/linkages already won a top prize at Regeneron ISEF 2026. Moreoverrandom-walk MCMC acceptance collapses (`O(d^2)+`) as Degrees of Freedom $d$ increase because rigid panels confine valid states to a thincurved nonlinear constraint manifold $\mathcal{M} = \{q \in \mathbb{R}^{3N} : c(q) = 0\}$and zero-thickness kinematic math jams when fabricated.
 - **Leapfrog Innovation:**
-  1. **Vectorized `JAX` Differentiable `N5B8` Mechanics:** Bar-and-hinge elastic energy ($U_{\text{bar}} + U_{\text{crease}} + U_{\text{facet}}$) in JIT-compiled `JAX` with `vmap` across 16–256+ parallel chainsadding **IPC-style smooth $C^2$ log-barrier collision potentials** for **finite panel thickness**.
+  1. **Vectorized `JAX` Differentiable `N4B5` Mechanics:** Bar-and-hinge elastic energy ($U_{\text{bar}} + U_{\text{crease}} + U_{\text{facet}}$) in JIT-compiled `JAX` with `vmap` across 16–256+ parallel chainsadding **IPC-style smooth $C^2$ log-barrier collision potentials** for **finite panel thickness**.
   2. **Symplectic `RATTLE` Constrained HMC (CHMC):** Sample $\pi(q) \propto \exp(-\beta U(q))$ directly on the constraint manifold $\mathcal{M}$ and tangent bundle $T_q\mathcal{M} = \{p : J(q)p = 0\}$ using reversible `RATTLE` projection steps + parallel tempering across $\beta$ to jump cleanly across snapping bifurcations.
   3. **Inverse Multi-Stable Design & Fabrication Export:** Optimize crease geometry/stiffness via **thermodynamic free-energy gradients** ($\nabla_\theta F_k(\theta) = \mathbb{E}_{\pi_\theta^{(k)}}[\nabla_\theta U_\theta(q)]$) or **implicit differentiation** at CHMC-discovered constrained equilibria for programmable multi-stable mechanical metamaterials or deployable cylindrical stentsexporting printable `.svg` fold patterns and `.stl` meshes for <\$1 cardstock physical verification.
 
@@ -38,7 +38,7 @@ manifold-chmc/
 ```
 
 ## 4. Phased Execution Plan
-- **Phase 1 — Mesh Generators & Differentiable `N5B8` Physics:** *(Core complete in spike; expand to multi-cell tessellations & towers.)*
+- **Phase 1 — Mesh Generators & Differentiable `N4B5` Physics:** *(Core complete in spike; expand to multi-cell tessellations & towers.)*
 - **Phase 2 — Finite-Thickness Contact Barriers:** Upgrade `contact.py` to smooth vertex-triangle and edge-edge IPC distance barriers without NaN gradients.
 - **Phase 3 — `RATTLE` Constrained HMC & Parallel Tempering:** Add replica-exchange parallel tempering across $\beta$detailed-balance checksand multi-basin snapping tests.
 - **Phase 4 — Scaling Benchmarks vs. Baselines:** Implement `baselines.py` and `benchmarks.py` from `10` to `200+` DOFs measuring `ESS/s`% multi-stable branches discoveredmax `|c(q)|`and zero self-intersections.

@@ -10,7 +10,7 @@ the C2-continuous log-barrier potential.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Callable, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -666,6 +666,59 @@ def min_panel_distance(q: jnp.ndarray, contact_pairs: ContactPairs) -> jnp.ndarr
         min_ee = _safe_sqrt(jnp.min(ee_sq))
 
     return jnp.minimum(min_vf, min_ee)
+
+
+def build_edge_face_pairs(contact_pairs: ContactPairs) -> np.ndarray:
+    """All vertex-disjoint (panel edge, panel) index pairs ``(e0, e1, t0, t1, t2)``.
+
+    Needs the full pair list from ``build_contact_pairs``; a Verlet-pruned list can miss a
+    panel, because an edge may pierce a panel far from every one of its vertices and edges.
+    """
+    tris = np.unique(np.asarray(contact_pairs.vf_pairs, dtype=np.int32)[:, 1:], axis=0)
+    if len(tris) == 0:
+        return np.zeros((0, 5), dtype=np.int32)
+    edges = np.unique(np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1), axis=0)
+    e = np.repeat(edges, len(tris), axis=0)
+    t = np.tile(tris, (len(edges), 1))
+    disjoint = np.all(e[:, :, None] != t[:, None, :], axis=(1, 2))
+    return np.concatenate([e, t], axis=1)[disjoint]
+
+
+def count_panel_crossings(q: jnp.ndarray, edge_face_pairs: np.ndarray) -> jnp.ndarray:
+    """Number of panel edges that pass strictly through the inside of another panel.
+
+    Panel distance cannot show this: two panels that already crossed can be far from touching.
+    Coplanar overlap and exact touching are not counted; ``min_panel_distance`` covers those.
+    """
+    ef = jnp.asarray(edge_face_pairs)
+    p0, p1, a, b, c = (q[ef[:, k]] for k in range(5))
+    n = jnp.cross(b - a, c - a)
+    d0, d1 = jnp.sum((p0 - a) * n, axis=-1), jnp.sum((p1 - a) * n, axis=-1)
+    split = d0 * d1 < 0.0
+    x = p0 + (d0 / jnp.where(split, d0 - d1, 1.0))[:, None] * (p1 - p0)
+
+    def inside(u: jnp.ndarray, v: jnp.ndarray) -> jnp.ndarray:
+        return jnp.sum(jnp.cross(v - u, x - u) * n, axis=-1) > 0.0
+
+    return jnp.sum(split & inside(a, b) & inside(b, c) & inside(c, a))
+
+
+def forbid_panel_crossings(
+    potential_fn: Callable[..., jnp.ndarray], contact_pairs: ContactPairs
+) -> Callable[..., jnp.ndarray]:
+    """Wrap ``potential_fn(q_flat, ...)`` so that crossed panels have infinite energy.
+
+    The log-barrier is infinite only at contact, so a finite integrator or Newton step can jump
+    over it. With this wrapper Metropolis rejects such a step and a line search backtracks.
+    Forces are unchanged.
+    """
+    pairs = build_edge_face_pairs(contact_pairs)
+
+    def guarded(q_flat: jnp.ndarray, *args) -> jnp.ndarray:
+        crossed = count_panel_crossings(jax.lax.stop_gradient(q_flat).reshape((-1, 3)), pairs) > 0
+        return potential_fn(q_flat, *args) + jnp.where(crossed, jnp.inf, 0.0)
+
+    return guarded
 
 
 @jax.tree_util.register_pytree_node_class

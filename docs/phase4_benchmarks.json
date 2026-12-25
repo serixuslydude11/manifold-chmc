@@ -468,7 +468,7 @@
       "max_constraint_residual": 0.21645714870389582,
       "max_tangent_residual": null,
       "min_panel_distance": 0.01991397038889222,
-      "n_self_intersections": 0,
+      "n_self_intersections": 2,
       "round_trips": null,
       "notes": "R=16, init_std=0.4, conv=0/16, near-branch=1/16"
     },
@@ -488,7 +488,7 @@
       "max_constraint_residual": 0.034189154405066535,
       "max_tangent_residual": null,
       "min_panel_distance": 0.034363917872605065,
-      "n_self_intersections": 0,
+      "n_self_intersections": 1,
       "round_trips": null,
       "notes": "R=16, init_std=0.4, conv=16/16, near-branch=15/16"
     },
@@ -528,7 +528,7 @@
       "max_constraint_residual": 0.09686142084738036,
       "max_tangent_residual": null,
       "min_panel_distance": 0.013073632656718273,
-      "n_self_intersections": 0,
+      "n_self_intersections": 19,
       "round_trips": null,
       "notes": "R=64, init_std=0.8, conv=64/64, near-branch=37/64"
     },
@@ -541,27 +541,55 @@
       "n_branches_found": 4,
       "coverage": 1.0,
       "branch_counts": {
-        "0": 502,
-        "1": 1510,
-        "2": 2234,
-        "3": 6154
+        "0": 552,
+        "1": 1968,
+        "2": 2700,
+        "3": 5180
       },
-      "wall_time_s": 937.7287665680001,
-      "max_constraint_residual": 9.99955673819386e-12,
-      "max_tangent_residual": 6.587175249705979e-12,
-      "min_panel_distance": 0.06559099002652816,
+      "wall_time_s": 1563.591222996,
+      "max_constraint_residual": 9.999334693588935e-12,
+      "max_tangent_residual": 8.202771795140507e-12,
+      "min_panel_distance": 0.06235246098772109,
       "n_self_intersections": 0,
-      "round_trips": 811,
+      "round_trips": 823,
       "machine": "Linux x86_64",
-      "rhat_height": 1.0203581958915053,
-      "notes": "K=8, beta_min=0.15, 8x1600 rounds, jitter=0.15, swap=[0.59, 0.56, 0.57, 0.57, 0.57, 0.56, 0.55]",
+      "rhat_height": 1.0241668826009134,
+      "n_states_all_replicas": 102400,
+      "n_hits_all_replicas": 0,
+      "branch_probs": [
+        0.05307692307692308,
+        0.18923076923076923,
+        0.25961538461538464,
+        0.4980769230769231
+      ],
+      "branch_prob_std_errors": [
+        0.011398417531903914,
+        0.031574624134969226,
+        0.043338832908487765,
+        0.033177396597237924
+      ],
+      "rhat_branch_max": 1.0431195778428717,
+      "notes": "K=8, beta_min=0.15, 8x1600 rounds, jitter=0.15, swap=[0.6, 0.57, 0.56, 0.57, 0.56, 0.57, 0.56]; wall time from a machine shared with other jobs, not a benchmark",
       "manifold_laplace_probs": [
         0.05899183321033041,
         0.17445163950579798,
         0.1947827599566295,
         0.571773767327242
       ],
-      "tv_vs_laplace": 0.03998193425458998
+      "tv_vs_laplace": 0.07961175438372635,
+      "second_half_probs": [
+        0.0528125,
+        0.168125,
+        0.255625,
+        0.5234375
+      ],
+      "second_half_std_errors": [
+        0.01822746590705513,
+        0.03891597519014524,
+        0.051594551726487005,
+        0.04585968871576805
+      ],
+      "second_half_tv_vs_laplace": 0.06084224004337047
     },
     {
       "problem_name": "kresling_s2_n4",
@@ -669,7 +697,7 @@
       "max_constraint_residual": 0.22039594736745063,
       "max_tangent_residual": null,
       "min_panel_distance": 0.006901772216746384,
-      "n_self_intersections": 0,
+      "n_self_intersections": 3,
       "round_trips": null,
       "notes": "R=16, init_std=0.4, conv=0/16, near-branch=0/16"
     },
@@ -691,7 +719,7 @@
       "max_constraint_residual": 0.038844315835670495,
       "max_tangent_residual": null,
       "min_panel_distance": 0.03523188956882131,
-      "n_self_intersections": 0,
+      "n_self_intersections": 1,
       "round_trips": null,
       "notes": "R=16, init_std=0.4, conv=13/16, near-branch=14/16"
     },
@@ -744,7 +772,7 @@
       "max_constraint_residual": 0.20721700639114748,
       "max_tangent_residual": null,
       "min_panel_distance": 0.003086258275353838,
-      "n_self_intersections": 0,
+      "n_self_intersections": 987,
       "round_trips": null,
       "machine": "Linux x86_64",
       "n_restarts": 2560,

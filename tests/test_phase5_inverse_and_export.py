@@ -10,9 +10,9 @@ Verifies:
 3. End-to-end optax inverse design:
    - Free-energy occupancy programming on a bistable Kresling cell via PT-CHMC (no
      differentiation through discrete MH accept/reject steps).
-   - Zero-thickness vs. finite-thickness IPC+IFT comparison showing the zero-thickness
-     baseline collapses into panel jamming while the finite-thickness design preserves
-     clean physical clearance and bistable snapping.
+   - Zero-thickness vs. finite-thickness IPC+IFT comparison at cardstock thickness: without
+     contact the collapsed panels cross, with the barrier they do not, and evaluating the
+     zero-thickness design in thin sheet does not let panels jump through each other.
 4. Isometric 2D unfolding (< 1e-12 length error), printable SVG cut-fold patterns (valid XML,
    cylindrical seam cuts & glue tabs), watertight solid STL meshes (trimesh verified),
    and interactive Plotly 3D animations across Miura-ori, Kresling, and cylindrical stents.
@@ -265,38 +265,41 @@ def test_kresling_free_energy_and_thickness_ift_inverse_design():
     assert float(fe.final_pt_stats.max_tangent_residual) < 1e-6
     assert fe.final_min_panel_distance > 0.05
 
-    # 2. Zero-thickness (jamming) vs. finite-thickness IPC+IFT comparison
-    r_zero = optimize_kresling_thickness_ift(
-        thickness=0.16, kappa=0.0, n_opt_steps=25, name="zero_thickness", verbose=False
-    )
-    r_thick = optimize_kresling_thickness_ift(
-        thickness=0.16, kappa=500.0, n_opt_steps=25, name="finite_thickness", verbose=False
-    )
-    assert r_zero.max_constraint_residual < 1e-10
-    assert r_thick.max_constraint_residual < 1e-10
-    assert r_thick.stroke > 0.45  # remains genuinely bistable with improved stroke
-    assert abs(r_thick.energy_gap) < 0.25
-    # Zero-thickness crushes panels past -180 deg (inside-out self-intersection!);
-    # finite-thickness stays on the physical branch with clean clearance
-    assert r_zero.min_panel_distance_col < 0.10
-    assert r_thick.min_panel_distance_col > r_zero.min_panel_distance_col + 0.04
-    base_k = make_kresling_cell(4, 1.0, 1.55, 20.0)
-    hinges_k = jnp.asarray(base_k.hinges, dtype=jnp.int32)
-    is_vert_k = (base_k.hinges[:, 2] - base_k.hinges[:, 1]) == 4
-    phi_zero_vert = np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(r_zero.q_col), hinges_k))[is_vert_k])
-    phi_thick_vert = np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(r_thick.q_col), hinges_k))[is_vert_k])
-    assert np.all(phi_zero_vert > 150.0)  # crossed past -180 deg into self-intersecting branch
-    assert np.all(phi_thick_vert < -140.0)  # stays cleanly on physical non-intersecting branch
-
-    # Non-tautological same-thick-physics evaluation: evaluate BOTH theta_zero and theta_IPC
-    # inside the exact same real finite-thickness (kappa=500) physical model
+    # 2. Zero-thickness vs. contact-aware design for 0.3 mm cardstock
     from manifold_chmc.design import evaluate_kresling_under_thick_physics
+    from manifold_chmc.design.inverse import CARDSTOCK_THICKNESS
 
-    ev_k_zero = evaluate_kresling_under_thick_physics(r_zero.theta_opt, thickness=0.16, kappa=500.0)
-    ev_k_ipc = evaluate_kresling_under_thick_physics(r_thick.theta_opt, thickness=0.16, kappa=500.0)
-    assert ev_k_zero["converged"] and ev_k_ipc["converged"]
-    assert abs(ev_k_zero["energy_gap"]) > 20.0 * abs(ev_k_ipc["energy_gap"])
-    assert ev_k_ipc["true_objective_loss"] < ev_k_zero["true_objective_loss"] - 100.0
+    r_zero = optimize_kresling_thickness_ift(kappa=0.0, name="zero_thickness", verbose=False)
+    r_thick = optimize_kresling_thickness_ift(name="finite_thickness", verbose=False)
+    for r in (r_zero, r_thick):
+        assert r.max_constraint_residual < 1e-10
+        assert r.history.grad_norms[-1] < 1e-3  # the optimizer really converged
+    assert r_zero.n_panel_crossings_col > 0  # no contact in the model, so panels pass through
+    assert r_thick.n_panel_crossings_col == 0
+    assert r_thick.min_panel_distance_col > 0.5 * CARDSTOCK_THICKNESS
+    assert r_thick.stroke > 0.70 and abs(r_thick.energy_gap) < 0.05
+
+    # Same cardstock model for both designs. With too large design steps the zero-thickness design
+    # used to tunnel here: 16 crossings, a gap of +0.08 and converged = True.
+    ev_k_zero = evaluate_kresling_under_thick_physics(r_zero.theta_opt)
+    ev_k_ipc = evaluate_kresling_under_thick_physics(r_thick.theta_opt)
+    for ev in (ev_k_zero, ev_k_ipc):
+        assert ev["converged"] and ev["n_panel_crossings"] == 0
+        assert ev["min_reduced_hessian_eig"] > 0.0  # both states of both designs are stable
+    assert ev_k_zero["energy_gap"] > 10.0
+    np.testing.assert_allclose(ev_k_ipc["energy_gap"], r_thick.energy_gap, atol=1e-6)
+
+    # Snap path of the starting design. With rigid verticals and square ends the diagonal is longest
+    # at a twist of 45 degrees: L^2 = L_vert^2 + 2 sqrt(2).
+    from manifold_chmc.design import kresling_snap_path
+
+    path = kresling_snap_path(np.zeros(3), n_steps=8)
+    v = make_kresling_cell(4, 1.0, 1.55, 20.0).vertices
+    l_vert, l_diag = np.linalg.norm(v[4] - v[0]), np.linalg.norm(v[5] - v[0])
+    geometric = np.sqrt(l_vert**2 + 2.0 * np.sqrt(2.0)) / l_diag - 1.0
+    np.testing.assert_allclose(path["max_diagonal_stretch"], geometric, rtol=0.02)
+    assert path["n_panel_crossings"] == 0 and path["end_energy_error"] < 1e-6
+    assert path["barrier_to_collapse"] > 5.0 and path["barrier_to_deploy"] > 5.0
 
     # Odd-sided Kresling (n_sides=5) regression check for non-diametral chord rest lengths
     r_pent = optimize_kresling_thickness_ift(
@@ -428,7 +431,7 @@ def test_stent_ift_inverse_design_zero_vs_finite_thickness():
         g_fd[j] = (float(stent_loss(ep.q_star, th_t + e)) - float(stent_loss(em.q_star, th_t - e))) / (2.0 * eps)
     np.testing.assert_allclose(g_ift, g_fd, rtol=1e-6, atol=1e-7)
 
-    # 2. End-to-end zero-thickness (self-intersecting inversion) vs. finite-thickness IPC crimping
+    # 2. End-to-end zero-thickness (panels cross) vs. finite-thickness IPC crimping, thick panels
     s_zero = optimize_stent_thickness_ift(
         thickness=0.25, kappa=0.0, n_circ=4, n_opt_steps=25, name="stent_zero", verbose=False
     )
@@ -445,14 +448,16 @@ def test_stent_ift_inverse_design_zero_vs_finite_thickness():
     assert s_thick.min_panel_distance_crimped > 0.22
     assert s_thick.min_panel_distance_during_opt > 0.22
     assert s_thick.vert_dihedral_deg_crimped < -140.0
-    assert s_thick.q_trajectory.shape == (27, 20, 3)
+    assert s_zero.n_path_crossings > 0 and s_thick.n_path_crossings == 0
+    assert s_thick.q_trajectory.shape == (26, 20, 3)
 
-    # 3. Non-tautological same-thick-physics evaluation of theta_zero vs. theta_IPC
+    # 3. Both designs in the same thick-panel model
     from manifold_chmc.design import evaluate_stent_under_thick_physics
 
     ev_zero = evaluate_stent_under_thick_physics(s_zero.theta_opt, thickness=0.25, kappa=500.0, n_circ=4)
     ev_ipc = evaluate_stent_under_thick_physics(s_thick.theta_opt, thickness=0.25, kappa=500.0, n_circ=4)
     assert ev_zero["converged"] and ev_ipc["converged"]
+    assert ev_zero["n_panel_crossings"] == ev_ipc["n_panel_crossings"] == 0
     assert ev_ipc["true_objective_loss"] < ev_zero["true_objective_loss"] - 0.10
     assert ev_zero["actuation_norm_sq"] > 1.8 * ev_ipc["actuation_norm_sq"]
     assert ev_zero["ipc_contact_energy"] > 3.0 * ev_ipc["ipc_contact_energy"]
@@ -489,7 +494,7 @@ def test_quadratic_contact_inverse_design_and_cardstock_pack(tmp_path: Path):
     assert res_q.stroke > 0.40
     assert res_q.min_panel_distance_col > 0.10
 
-    # 2. 1:1 calibrated 7-page cardstock PDF print pack export
+    # 2. 1:1 calibrated cardstock PDF print pack export
     pdf_out = export_cardstock_print_pack_pdf(
         tmp_path / "cardstock_pack.pdf", phase5_json="exports/phase5_results.json"
     )

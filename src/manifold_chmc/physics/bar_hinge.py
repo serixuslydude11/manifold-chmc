@@ -1,4 +1,4 @@
-"""JAX differentiable N5B8 bar-and-hinge elastic energy formulations."""
+"""JAX differentiable N4B5 bar-and-hinge elastic energy formulations."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def hinge_energy(
 
 
 def total_elastic_energy(q: jnp.ndarray, mesh: BarHingeMesh) -> jnp.ndarray:
-    """Total N5B8 elastic energy U_bar + U_crease + U_facet."""
+    """Total N4B5 elastic energy U_bar + U_crease + U_facet."""
     bars = jnp.asarray(mesh.bars)
     rest_l = jnp.asarray(mesh.bar_rest_lengths, dtype=q.dtype)
     k_bar = jnp.asarray(mesh.bar_stiffness, dtype=q.dtype)

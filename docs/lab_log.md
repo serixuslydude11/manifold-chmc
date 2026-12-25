@@ -358,7 +358,7 @@
   - **Sparse + RCM-Banded `507 -> 1,083` DOF Scaling (`docs/high_dof_verlet_scaling.json``8 × 120L = 4jitter = 0.15`):** `miura_6x6` (`507` DOFs`bw=42``7.0×` prune): `53.01s` (`sparse`) / `77.15s` (`banded`); `miura_8x8` (`867` DOFs`bw=54``17.6×` prune): `107.17s` vs. **`83.29s` (`banded``1.29×`)**; **`miura_9x9` (`1,083` DOFs`M=1,014bw=60``734,761` pairs pruned `23.4×`):** `158.29s` vs. **`123.12s` (`banded``1.29×`)**`acc = 0.975``|c| = 1.98e-11``|Jp| = 3.91e-10``min_d = 0.2658``0` hits.
 - **DocumentationFigures & Deliverables 100% Synced:** Added `8M/0V` box-bound crease-parity physics note (`Q16` in `presentation_and_qa.md`plus `paper.md` §7 & `paper.tex` §6)made all `deliverables.py` and `fig6` Panel A labels 100% dynamicregenerated all 7 figures & deliverablesand verified `STALE_DOC_HITS = 0` across all 6 core docs and `PAPER_TEX_NON_ASCII = 0`.
 - **Full Automated Verification Suite (`float64`):** `.venv/bin/pytest -v -s` -> **`42 passed in 259.62s (0:04:19)`** (zero failures across Phases 0–5 and all extensions).
-- **Formatted KaTeX PDF Export (`src/manifold_chmc/eval/deliverables.py --pdfs`):** Built `render_markdown_to_html` + `render_html_to_pdf` + `export_all_readable_pdfs` (headless Chrome + KaTeX vector math + auto-fit wide tables + embedded figures) and generated all 9 formatted PDFs (`README.pdf``docs/paper.pdf``docs/complete_guide.pdf``docs/presentation_and_qa.pdf``docs/physical_fold_test_checklist.pdf``docs/lab_log.pdf``docs/PROJECT_SPEC.pdf``exports/presentation_deck.pdf`zero raw LaTeX leaks)keeping `.md` sources in the scratch repo and syncing Desktop with PDFs instead of `.md` files.
+- **Formatted KaTeX PDF Export (`src/manifold_chmc/eval/deliverables.py --pdfs`):** Built `render_markdown_to_html` + `render_html_to_pdf` + `export_all_readable_pdfs` (headless Chrome + KaTeX vector math + auto-fit wide tables + embedded figures) and generated all 8 formatted PDFs (`README.pdf``docs/paper.pdf``docs/complete_guide.pdf``docs/presentation_and_qa.pdf``docs/physical_fold_test_checklist.pdf``docs/lab_log.pdf``docs/PROJECT_SPEC.pdf``exports/presentation_deck.pdf`zero raw LaTeX leaks).
 
 
 ---
@@ -410,3 +410,41 @@
 - **4-story Kresling tower (`S = 4``60` DOFs`src/manifold_chmc/eval/kresling_s4.py`CPU):** the planned `8` chains × `1,800` rounds stood at `R-hat = 1.079`. The final run is `24` chains × `5,000` rounds (burn-in `1,000`): `16/16` branches`R-hat = 1.020``TV = 0.048` vs. manifold Laplace`1,729` round trips`|c| = 1.0e-11``min_d = 0.0559``0` hits in `24,000` states. No baselines were run on this tower.
 - **`867` DOFs:** still only a `120`-step speed testwith no convergence claim.
 - **Cardstock fold test:** not done yetso there is no measured value.
+
+---
+
+## 2026-12-24 — Corrections: Crossed PanelsReal Cardstock Thicknessand Wording
+
+A review of the project found several mistakes. This entry corrects them. Older entries above are left as they were written.
+
+- **Collision check (`check_self_intersections`):** it only counted panels closer than `1e-6`so it could not see panels that had already passed through each other. It now also counts mesh edges that pass through non-adjacent triangles.
+  - With the old samples regenerated at the hottest temperaturecrossed panels appeared in `497` of `2,000` states (asymmetric tower)`250` of `2,000` (3-story) and `685` of `2,000` (4-story). The 1-story tower had none in `2,400`. Cold samples had none.
+  - Cause: the log barrier is infinite only exactly at contactso a finite step can jump over it.
+  - Fix: `forbid_panel_crossings` gives crossed states infinite energyso they are rejected. Forces do not change; run time grows by `4–5%`.
+  - Older entries that say `0` hits or `0` self-intersections used the old check. For the runs repeated below the statement is now tested; for the others it only means that no panels were touching.
+- **Tower reruns with the guard (`tower_reruns.py`Linux x86-64)no crossed state on any replica:**
+  - `S = 2`: counts `[552196827005180]``R-hat = 1.024``823` RT`TV = 0.080` vs. manifold Laplace (largest standard error `0.043`largest single-branch `R-hat` `1.043`)`102,400` states checked.
+  - `S = 3`: counts `[3803149642732452112220783958]``R-hat = 1.040``330` RT`TV = 0.141``172,800` states checked. The largest `R-hat` of a single branch is `1.086`. The test suite allows `TV < 0.10`so this run **failed** that test.
+    - The guard is not the cause: at the cold temperaturechains with and without it are identical for the same seed on all three towers.
+    - We added `16` chains with new seeds and decided before looking to report the pooled result. The new chains alone give `TV = 0.061`. All `24` give counts `[65616642528611414763942674412876]``R-hat = 1.036` (largest single branch `1.066`)`1,036` RT`TV = 0.074``518,400` states checkednone crossed.
+    - The test now reads the 3-story occupancies from this longer run. The limit is still `0.10`. The `8` chains stay in the table because the baselines got the same run time.
+    - `CCC` holds `35.8 ± 2.0%` and Laplace predicts `41.1%` (`2.6` standard errors). This is mostly a warm-up effect. Every chain starts fully deployedand the first `300` kept rounds still hold only `27%` in `CCC`. In the second half of the runs it is `39.2 ± 2.7%` with `TV = 0.037`. The same split for the 2-story tower gives `CC` `52.3 ± 4.6%` and `TV = 0.061`.
+    - A longer 1-story check shows the same: runs that start deployed read too low at first and runs that start collapsed read too high. The archived 1-story row (`348` of `960` samples collapsedLaplace `69%`) is far too short for an occupancy.
+    - For future runsuse a longer burn-in or start half of the chains collapsed.
+  - Asymmetric: from `DD` `[0.0430.1390.5110.307]` (`R-hat = 1.041``402` RT)from `CC` `[0.0330.1360.4550.376]` (`R-hat = 1.038``398` RT)largest `R-hat` of a single branch `1.075`pooled `TV = 0.050``256,000` states checked.
+  - Global `L-BFGS-B`: the restarts give the same endpoints as beforebut the corrected check finds crossed panels in `987` of `2,560` (2-story)`2,418` of `5,376` (3-story) and `875` of `2,304` (asymmetric) endpoints. In the `1,664` restarts checked in detail (`640` 2-story`448` 3-story`576` asymmetric) all `687` crossed endpoints were failed restarts. `PT-RW-MCMC` gives the same samples as beforewith no crossings. Wall times of these baselines are still the ones from 22 Decemberbecause this time the machine was shared with other jobs.
+  - The 4-story run was not repeated. Its cold samples are from before the guard.
+  - Sheets: a repeat of the `12`–`243`-DOF runs (`44,800` states) and of the first `96` samples per chain at `363` and `507` DOFs (`384` states) had no crossed panels. For `1,083` DOFs only the `32` saved states could be rechecked (none crossed); for `867` DOFs nothing was. Counts are in `docs/crossing_recheck.json`.
+- **Sheet thickness:** the designs used `d_hat = 0.16` (Kresling) and `0.25` (stent). At the print scale of `40 mm` per unit that is `6.4 mm` and `10 mm`not cardstock. Both designs were redone for `0.3 mm` (`d_hat = 0.0075``kappa = 2.28e5`which keeps `kappa * d_hat^2` the same).
+  - Kreslingno contact: `theta = [0.2200-0.05000.2472]`stroke `0.846``16` crossed edge–panel pairs. In the `0.3 mm` model: stroke `0.660``dU = 21.0`both states stable.
+  - Kreslingwith contact: `theta = [0.0975-0.05000.1175]`stroke `0.747``dU = -0.010`no crossings.
+  - Snap barriers (upper bounds): `162` and `71` energy units. Diagonal stretch on the way: `12%` and `8%`. Cardstock usually breaks at a few percentso the fold test may end in crumpling.
+  - Stent: Both designs close by `48%` of outer area in the `0.3 mm` model. The design made without contact needs `2.3×` the squared actuationand its own `73%` is not physical because panels cross in `7 of 26` states on its path.
+  - Contact models: At `0.3 mm` all four quadratic penalties give designs as good as the IPC barrier (losses differ by at most 0.004 for the Kresling and less than 0.001 for the stentalso at `0.25``0.4` and `0.5 mm`). In samplingonly the softest one (`κ = 2,500`) let panels touch or crossin `134` of `14,400` states.
+  - Free-energy design repeated with longer runs and an error bar: `P_col = 0.655 -> 0.824 ± 0.017` (target `0.80`). The starting state does not change it: `32` more chainshalf of them started collapsedgive `0.821 ± 0.016` in the second half of the runs (`docs/start_state_check.json`).
+- **Optimizer bug found on the way:** the thickness optimizers started each trial step from the last trialnot from the last accepted designso one crossed trial could spoil all later ones. They now start from the last accepted design.
+- **Withdrawn claims:** "zero-thickness designs destroy bistability" (`+64.6``2,088`)"`2.04x` wasted actuation""`4.62x` contact stress""`26x` safer clearance" and "predicted to jam". They came from the thick panels or from comparing with a single quadratic stiffness.
+- **Names and tables:** the bar-and-hinge model is `N4B5` (one diagonal per quadno center node)not `N5B8`. Table 5.1 in the paper had one column and three acceptance values from an older run; it now matches `phase4_benchmarks.json`.
+- **Print pack:** `8` pages. The key that says which specimen is which moved from the cover to the last pageso the test can be blind.
+- **Tests:** `43` of `43` passrun file by file while the fixes went in. The 3-story occupancy test first failed on the `8`-chain run (see above). One test now fails if crossed panels are not countedand the inverse-design test covers the `0.3 mm` designs and the snap path.
+- **Cardstock fold test:** still not doneso there is no measured value.

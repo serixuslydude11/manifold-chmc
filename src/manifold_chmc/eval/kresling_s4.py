@@ -4,6 +4,8 @@ Three independent parts of 8 chains, checkpointed every 200 rounds, so a stopped
 
     python -m manifold_chmc.eval.kresling_s4 run --part 1 --out-dir runs   # also parts 2 and 3
     python -m manifold_chmc.eval.kresling_s4 merge --out-dir runs --docs-dir docs
+
+The archived ``docs/kresling_s4_branches.json`` was made before ``forbid_panel_crossings`` was added here.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from manifold_chmc.eval.benchmarks import (
     compute_rhat,
 )
 from manifold_chmc.eval.tower_reruns import BETA_COLD, manifold_laplace_probs
+from manifold_chmc.physics import forbid_panel_crossings
 from manifold_chmc.samplers.rattle_chmc import (
     count_round_trips,
     make_beta_ladder,
@@ -56,7 +59,7 @@ def run_part(part: int, out_dir: Path, n_rounds: int = N_ROUNDS) -> None:
     while st["cold"].shape[1] < n_rounds:
         t0 = time.perf_counter()
         pt = run_parallel_tempering_chmc(
-            jnp.asarray(st["q"]), prob.potential_fn, prob.constraint_fn, betas,
+            jnp.asarray(st["q"]), forbid_panel_crossings(prob.potential_fn, prob.contact_pairs), prob.constraint_fn, betas,
             jax.random.fold_in(jax.random.PRNGKey(1000 + part), len(st["swaps"])),
             n_rounds=SEGMENT, n_chains=N_CHAINS, step_size=step_sizes, n_leapfrog=N_LEAPFROG,
             swap_scheme="deo", step_jitter=STEP_JITTER,

@@ -15,7 +15,7 @@ Verifies:
    Kresling towers (alternating/uniform chirality, exact dual bistable state),
    and Kuribayashi-You cylindrical waterbomb stents (pleated & waterbomb branches,
    exact rigid foldability, exact bifurcation coincidence).
-6. End-to-end float64 check_grads (N5B8 + active VF/EE IPC) across all mesh families
+6. End-to-end float64 check_grads (N4B5 + active VF/EE IPC) across all mesh families
    and symplectic RATTLE reversibility + constraint/tangent residuals + finite-thickness
    repulsion under active VF/EE IPC barriers.
 """

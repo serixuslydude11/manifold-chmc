@@ -1,4 +1,4 @@
-"""Differentiable N5B8 bar-hinge mechanics and IPC finite-thickness contact barriers."""
+"""Differentiable N4B5 bar-hinge mechanics and IPC finite-thickness contact barriers."""
 
 from .bar_hinge import bar_energy, dihedral_angles, hinge_energy, total_elastic_energy
 from .contact import (
@@ -6,11 +6,14 @@ from .contact import (
     FrictionContactState,
     build_broadphase_contact_pairs,
     build_contact_pairs,
+    build_edge_face_pairs,
     build_ipc_friction_state,
+    count_panel_crossings,
     edge_edge_contact_energy,
     edge_edge_distance_sq,
     edge_edge_mollifier,
     filter_broadphase_pairs,
+    forbid_panel_crossings,
     ipc_contact_energy,
     ipc_friction_mollifier,
     ipc_friction_potential,
@@ -32,6 +35,9 @@ __all__ = [
     "ContactPairs",
     "FrictionContactState",
     "build_contact_pairs",
+    "build_edge_face_pairs",
+    "count_panel_crossings",
+    "forbid_panel_crossings",
     "build_broadphase_contact_pairs",
     "build_ipc_friction_state",
     "filter_broadphase_pairs",

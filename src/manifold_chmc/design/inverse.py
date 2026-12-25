@@ -17,7 +17,7 @@ Implements two exact, mathematically grounded differentiation frameworks:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, Sequence, Tuple
 import weakref
 
 import jax
@@ -31,8 +31,11 @@ from manifold_chmc.physics import (
     ContactPairs,
     bar_energy,
     build_contact_pairs,
+    build_edge_face_pairs,
     build_ipc_friction_state,
+    count_panel_crossings,
     dihedral_angles,
+    forbid_panel_crossings,
     hinge_energy,
     ipc_contact_energy,
     ipc_friction_potential,
@@ -44,6 +47,13 @@ from manifold_chmc.samplers import (
     make_beta_ladder,
     run_parallel_tempering_chmc,
 )
+
+
+# Cardstock in the fold test: 0.3 mm at the 40 mm-per-unit print scale of the cut patterns.
+CARDSTOCK_THICKNESS = 0.3 / 40.0
+# The barrier energy grows with thickness squared, so this gives 0.3 mm sheet the same barrier
+# height as kappa = 500 at a thickness of 0.16, the setting of the earlier thick-panel study.
+CARDSTOCK_KAPPA = 500.0 * (0.16 / CARDSTOCK_THICKNESS) ** 2
 
 
 @dataclass(frozen=True)
@@ -79,6 +89,7 @@ class FreeEnergyDesignResult:
     target_prob_b: float
     init_prob_b: float
     final_prob_b: float
+    final_prob_b_std_err: float
     history: InverseDesignHistory
     final_pt_stats: ParallelTemperingStats
     final_min_panel_distance: float
@@ -101,6 +112,7 @@ class KreslingThicknessDesignResult:
     stroke: float
     min_panel_distance_dep: float
     min_panel_distance_col: float
+    n_panel_crossings_col: int
     max_constraint_residual: float
     history: InverseDesignHistory
 
@@ -128,6 +140,7 @@ class StentThicknessDesignResult:
     min_panel_distance_dep: float
     min_panel_distance_crimped: float
     min_panel_distance_during_opt: float
+    n_path_crossings: int
     vert_dihedral_deg_crimped: float
     max_constraint_residual: float
     max_stationarity_residual: float
@@ -291,14 +304,14 @@ def solve_constrained_equilibrium(
         if gamma == 0.0 and step_norm < 0.25:
             q_full = jnp.asarray(q_np + dq, dtype=jnp.float64)
             lam_full = jnp.asarray(lam_np + dlam, dtype=jnp.float64)
-            _, g_f = vg_u(q_full, th)
+            u_f, g_f = vg_u(q_full, th)
             c_f = constraint_fn(q_full, th)
             J_f = jac_c(q_full, th)
             kkt_f = max(
                 float(jnp.max(jnp.abs(g_f + J_f.T @ lam_full))),
                 float(jnp.max(jnp.abs(c_f))),
             )
-            if np.isfinite(kkt_f) and kkt_f < 0.8 * kkt_res:
+            if np.isfinite(float(u_f)) and np.isfinite(kkt_f) and kkt_f < 0.8 * kkt_res:
                 q, lam = q_full, lam_full
                 continue
 
@@ -323,6 +336,8 @@ def solve_constrained_equilibrium(
                 break
             alpha *= 0.5
         if not accepted:
+            if not np.isfinite(float(u_jit(jnp.asarray(q_np + alpha * dq, dtype=jnp.float64), th))):
+                break  # blocked by contact: report "not converged" instead of stepping through a panel
             q = jnp.asarray(q_np + alpha * dq, dtype=jnp.float64)
             lam = jnp.asarray(lam_np + alpha * dlam, dtype=jnp.float64)
     else:
@@ -531,6 +546,7 @@ def optimize_kresling_free_energy(
     burn_in_rounds: int = 50,
     chmc_steps_per_swap: int = 2,
     n_leapfrog: int = 6,
+    n_val_rounds: int = 240,
     seed: int = 0,
     verbose: bool = True,
 ) -> FreeEnergyDesignResult:
@@ -609,6 +625,8 @@ def optimize_kresling_free_energy(
             + hinge_energy(q, hinges_j, rest_angles, k_hinge_j)
             + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
         )
+
+    potential_theta = forbid_panel_crossings(potential_theta, pairs)
 
     q_dep_flat = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
     q_col_flat = jnp.asarray(m_col.vertices.reshape(-1), dtype=jnp.float64)
@@ -708,7 +726,7 @@ def optimize_kresling_free_energy(
         constraint_fn,
         betas,
         keys[-1],
-        n_rounds=max(n_rounds, 240),
+        n_rounds=max(n_rounds, n_val_rounds),
         n_chains=n_chains,
         step_size=dts,
         n_leapfrog=n_leapfrog,
@@ -717,13 +735,16 @@ def optimize_kresling_free_energy(
     )
     val_burn = max(burn_in_rounds, 80)
     cold_val = np.asarray(val_pt.samples[:, val_burn:, -1, :]).reshape((-1, n_verts, 3))
-    final_p_col = float(np.mean(np.mean(cold_val[:, n_sides:, 2], axis=-1) < h_cut))
+    in_col_val = np.mean(cold_val[:, n_sides:, 2], axis=-1) < h_cut
+    final_p_col = float(np.mean(in_col_val))
+    chain_p = in_col_val.reshape((n_chains, -1)).mean(axis=1)
+    final_p_err = float(np.std(chain_p, ddof=1) / np.sqrt(n_chains)) if n_chains > 1 else float("nan")
     vmap_mind = jax.jit(jax.vmap(lambda q: min_panel_distance(q, pairs)))
     final_min_d = float(jnp.min(vmap_mind(jnp.asarray(cold_val))))
     if verbose:
         print(
             f"[FE-OPT VALIDATED] theta_opt={np.round(np.asarray(theta), 4).tolist()} "
-            f"p_col: {init_prob_b:.3f} -> {final_p_col:.3f} (target={target_prob_col:.2f}), "
+            f"p_col: {init_prob_b:.3f} -> {final_p_col:.3f} +/- {final_p_err:.3f} (target={target_prob_col:.2f}), "
             f"min_d_cold={final_min_d:.4f}, max|c|={float(val_pt.max_constraint_residual):.2e}"
         )
 
@@ -733,6 +754,7 @@ def optimize_kresling_free_energy(
         target_prob_b=float(target_prob_col),
         init_prob_b=init_prob_b,
         final_prob_b=final_p_col,
+        final_prob_b_std_err=final_p_err,
         history=InverseDesignHistory(thetas_hist, losses_hist, gnorms_hist, metrics_hist),
         final_pt_stats=val_pt,
         final_min_panel_distance=final_min_d,
@@ -744,45 +766,123 @@ def optimize_kresling_free_energy(
 # ---------------------------------------------------------------------------
 
 
-def optimize_kresling_thickness_ift(
-    thickness: float = 0.16,
-    kappa: float = 500.0,
-    target_energy_gap: float = 0.0,
-    n_sides: int = 4,
-    radius: float = 1.0,
-    h_dep_init: float = 1.55,
-    tw_dep_init: float = 20.0,
-    k_diag: float = 1200.0,
-    k_chord: float = 200.0,
-    k_hinge: float = 1.0,
-    stroke_weight: float = 2.0,
-    gap_weight: float = 1.0,
-    n_opt_steps: int = 30,
-    learning_rate: float = 0.015,
-    contact_model: str = "ipc",
-    name: str = "finite_thickness_ift",
-    verbose: bool = True,
-) -> KreslingThicknessDesignResult:
-    """Optimize a bistable Kresling cell for maximal compression stroke via exact IFT.
+class _DesignModel(NamedTuple):
+    """One elastic model shared by the optimizer and the evaluator of a design problem."""
 
-    Design vector ``theta = (delta_L_vert, delta_L_diag, delta_phi_bias)`` tunes the
-    vertical bar length (entering the **holonomic constraint** ``c(q, theta) = 0``),
-    the elastic diagonal rest length, and the crease rest-angle bias (entering
-    ``U(q, theta)``) to maximize axial stroke ``h_dep - h_col`` while keeping the two
-    bistable basins balanced near ``U_col - U_dep = target_energy_gap``.
+    mesh: BarHingeMesh
+    pairs: ContactPairs
+    vert_mask: np.ndarray
+    potential: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray]
+    constraint: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray]
+    q_starts: Tuple[np.ndarray, ...]
 
-    Running with ``kappa = 0.0`` gives the naive zero-thickness design (which collapses
-    panels into jamming/self-intersection); running with ``kappa > 0.0`` incorporates
-    the smooth C2 VF/EE IPC barrier directly inside the KKT equilibria and IFT adjoint,
-    yielding a cleanly snapping finite-thickness metamaterial.
+    def panel_distance(self, q: jnp.ndarray) -> float:
+        return float(min_panel_distance(jnp.reshape(q, (-1, 3)), self.pairs))
+
+    def crossings(self, q: jnp.ndarray) -> int:
+        return int(count_panel_crossings(jnp.reshape(q, (-1, 3)), build_edge_face_pairs(self.pairs)))
+
+    def vert_dihedral_deg(self, q: jnp.ndarray) -> float:
+        phi = dihedral_angles(jnp.reshape(q, (-1, 3)), jnp.asarray(self.mesh.hinges, dtype=jnp.int32))
+        return float(np.mean(np.rad2deg(np.asarray(phi))[self.vert_mask]))
+
+
+def _with_contact(
+    elastic_fn: Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray],
+    pairs: ContactPairs,
+    thickness: float,
+    kappa: float,
+    contact_model: str,
+) -> Callable[[jnp.ndarray, jnp.ndarray], jnp.ndarray]:
+    """Add the contact energy to ``elastic_fn``; ``kappa = 0`` leaves contact out."""
+    if contact_model not in ("ipc", "quadratic"):
+        raise ValueError(f"Unknown contact_model {contact_model!r}; expected 'ipc' or 'quadratic'.")
+    if kappa == 0.0:
+        return elastic_fn
+    contact = ipc_contact_energy if contact_model == "ipc" else quadratic_contact_energy
+
+    def potential(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+        return elastic_fn(q_flat, theta) + contact(
+            q_flat.reshape((-1, 3)), pairs, thickness=thickness, kappa=kappa
+        )
+
+    # The quadratic penalty is the baseline that allows crossing, so only the barrier is guarded.
+    return forbid_panel_crossings(potential, pairs) if contact_model == "ipc" else potential
+
+
+def _track_equilibrium(
+    eq: ConstrainedEquilibrium,
+    theta_from: np.ndarray,
+    theta_to: np.ndarray,
+    model: _DesignModel,
+    max_step: float = 0.02,
+) -> ConstrainedEquilibrium | None:
+    """Follow one equilibrium from ``theta_from`` to ``theta_to``; ``None`` if it cannot be followed.
+
+    Small design steps matter for thin sheet: with large ones the solver can put a panel on the
+    wrong side of another one and still report a converged state.
     """
+    a, b = np.asarray(theta_from, dtype=np.float64), np.asarray(theta_to, dtype=np.float64)
+    length = float(np.max(np.abs(b - a)))
+    full_step = min(1.0, max_step / max(length, 1e-300))
+    done, step = 0.0, full_step
+    while done < 1.0:
+        nxt = min(1.0, done + step)
+        trial = solve_constrained_equilibrium(
+            eq.q_star, jnp.asarray(a + nxt * (b - a)), model.potential, model.constraint
+        )
+        if trial.converged:
+            eq, done, step = trial, nxt, min(2.0 * step, full_step)
+        else:
+            step *= 0.5
+            if step * length < 1e-5:
+                return None
+    return eq
+
+
+def _minimize_design(
+    objective: Callable[[np.ndarray], Tuple[float, np.ndarray]],
+    theta_init: np.ndarray,
+    bounds: Sequence[Tuple[float, float]],
+    max_iters: int,
+    on_iterate: Callable[[np.ndarray], None],
+):
+    """Bounded L-BFGS-B; with Adam the result still depended on the number of steps."""
+    on_iterate(theta_init)
+    return minimize(
+        objective,
+        theta_init,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=bounds,
+        callback=on_iterate,
+        options={"maxiter": max_iters, "ftol": 1e-10, "gtol": 1e-6},
+    )
+
+
+def _projected_grad_norm(theta: np.ndarray, grad: np.ndarray, bounds: Sequence[Tuple[float, float]]) -> float:
+    """Largest gradient component that a bound does not block (zero at a bounded optimum)."""
+    lo, hi = np.asarray(bounds, dtype=np.float64).T
+    return float(np.max(np.abs(np.clip(theta - grad, lo, hi) - theta)))
+
+
+def _kresling_design_model(
+    thickness: float,
+    kappa: float,
+    contact_model: str,
+    n_sides: int,
+    radius: float,
+    h_dep_init: float,
+    tw_dep_init: float,
+    k_diag: float,
+    k_chord: float,
+    k_hinge: float,
+) -> _DesignModel:
     dual = kresling_dual_state(n_sides, radius, h_dep_init, tw_dep_init)
     if dual is None:
         raise ValueError("Invalid initial Kresling geometry.")
-    h_col_init, tw_col_init = dual
-
     m_dep = make_kresling_cell(n_sides, radius, h_dep_init, tw_dep_init)
-    m_col = make_kresling_cell(n_sides, radius, h_col_init, tw_col_init)
+    m_col = make_kresling_cell(n_sides, radius, *dual)
     n_verts = 2 * n_sides
 
     top_bars, top_l0, vert_bars, vert_l0, diag_bars, diag_l0 = [], [], [], [], [], []
@@ -821,7 +921,8 @@ def optimize_kresling_thickness_ift(
     k_diag_j = jnp.full((len(diag_bars),), float(k_diag), dtype=jnp.float64)
 
     hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
-    is_vert_hinge = jnp.asarray((m_dep.hinges[:, 2] - m_dep.hinges[:, 1]) == n_sides, dtype=jnp.float64)
+    is_vert = (m_dep.hinges[:, 2] - m_dep.hinges[:, 1]) == n_sides
+    is_vert_hinge = jnp.asarray(is_vert, dtype=jnp.float64)
     phi_dep0 = dihedral_angles(jnp.asarray(m_dep.vertices), hinges_j)
     phi_col0 = dihedral_angles(jnp.asarray(m_col.vertices), hinges_j)
     phi_mid = jnp.arctan2(
@@ -840,164 +941,164 @@ def optimize_kresling_thickness_ift(
         c_vert = 0.5 * (jnp.sum(d_vert * d_vert, axis=-1) - l_vert * l_vert)
         return jnp.concatenate([pin, c_top, c_vert], axis=0)
 
-    def potential_theta(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
+    def elastic(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
         q = q_flat.reshape((n_verts, 3))
-        l_diag = diag_l0_j + theta[1]
-        rest_a = phi_mid + theta[2] * is_vert_hinge
-        u = (
-            bar_energy(q, diag_bars_j, l_diag, k_diag_j)
+        return (
+            bar_energy(q, diag_bars_j, diag_l0_j + theta[1], k_diag_j)
             + bar_energy(q, chords, chord_l0, k_chord_j)
-            + hinge_energy(q, hinges_j, rest_a, k_hinge_j)
+            + hinge_energy(q, hinges_j, phi_mid + theta[2] * is_vert_hinge, k_hinge_j)
         )
-        if kappa > 0.0:
-            if contact_model == "ipc":
-                u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
-            elif contact_model == "quadratic":
-                u = u + quadratic_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
-            else:
-                raise ValueError(f"Unknown contact_model {contact_model!r}; expected 'ipc' or 'quadratic'.")
-        return u
+
+    return _DesignModel(
+        mesh=m_dep,
+        pairs=pairs,
+        vert_mask=is_vert,
+        potential=_with_contact(elastic, pairs, thickness, kappa, contact_model),
+        constraint=constraint_theta,
+        q_starts=(m_dep.vertices.reshape(-1), m_col.vertices.reshape(-1)),
+    )
+
+
+def optimize_kresling_thickness_ift(
+    thickness: float = CARDSTOCK_THICKNESS,
+    kappa: float = CARDSTOCK_KAPPA,
+    target_energy_gap: float = 0.0,
+    n_sides: int = 4,
+    radius: float = 1.0,
+    h_dep_init: float = 1.55,
+    tw_dep_init: float = 20.0,
+    k_diag: float = 1200.0,
+    k_chord: float = 200.0,
+    k_hinge: float = 1.0,
+    stroke_weight: float = 2.0,
+    gap_weight: float = 1.0,
+    n_opt_steps: int = 60,
+    contact_model: str = "ipc",
+    name: str = "finite_thickness_ift",
+    verbose: bool = True,
+) -> KreslingThicknessDesignResult:
+    """Optimize a bistable Kresling cell for maximal compression stroke via exact IFT.
+
+    Design vector ``theta = (delta_L_vert, delta_L_diag, delta_phi_bias)`` tunes the
+    vertical bar length (entering the **holonomic constraint** ``c(q, theta) = 0``),
+    the elastic diagonal rest length, and the crease rest-angle bias (entering
+    ``U(q, theta)``) to maximize axial stroke ``h_dep - h_col`` while keeping the two
+    bistable basins balanced near ``U_col - U_dep = target_energy_gap``.
+
+    ``kappa = 0.0`` is the zero-thickness baseline: the model has no contact, so its panels may
+    pass through each other. ``kappa > 0.0`` puts the VF/EE IPC barrier inside the KKT equilibria
+    and the IFT adjoint, and rejects every state with crossed panels.
+    """
+    model = _kresling_design_model(
+        thickness, kappa, contact_model, n_sides, radius, h_dep_init, tw_dep_init, k_diag, k_chord, k_hinge
+    )
+    potential_theta, constraint_theta = model.potential, model.constraint
 
     def height_fn(q_flat: jnp.ndarray) -> jnp.ndarray:
-        return jnp.mean(q_flat.reshape((n_verts, 3))[n_sides:, 2])
+        return jnp.mean(q_flat.reshape((-1, 3))[n_sides:, 2])
 
-    theta = jnp.zeros((3,), dtype=jnp.float64)
-    theta_init = np.asarray(theta).copy()
-    theta_lo = jnp.array([-0.22, -0.05, -0.8], dtype=jnp.float64)
-    theta_hi = jnp.array([0.22, 0.28, 0.8], dtype=jnp.float64)
-
-    q_dep = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
-    q_col = jnp.asarray(m_col.vertices.reshape(-1), dtype=jnp.float64)
-
-    optimizer = optax.chain(optax.clip_by_global_norm(5.0), optax.adam(learning_rate=learning_rate))
-    opt_state = optimizer.init(theta)
+    theta_init = np.zeros(3)
+    bounds = [(-0.22, 0.22), (-0.05, 0.28), (-0.8, 0.8)]
+    th_eq = theta_init
+    eqs = [
+        solve_constrained_equilibrium(jnp.asarray(q0), jnp.asarray(theta_init), potential_theta, constraint_theta)
+        for q0 in model.q_starts
+    ]
+    if not all(e.converged for e in eqs):
+        raise RuntimeError("The initial deployed or collapsed Kresling state did not converge.")
 
     thetas_hist: List[np.ndarray] = []
     losses_hist: List[float] = []
     gnorms_hist: List[float] = []
     metrics_hist: List[Dict[str, float]] = []
+    seen: Dict[bytes, tuple] = {}
 
-    eq_dep = solve_constrained_equilibrium(q_dep, theta, potential_theta, constraint_theta)
-    eq_col = solve_constrained_equilibrium(q_col, theta, potential_theta, constraint_theta)
-
-    for step in range(n_opt_steps):
-        u_dep = float(potential_theta(eq_dep.q_star, theta))
-        u_col = float(potential_theta(eq_col.q_star, theta))
-        h_dep_cur = float(height_fn(eq_dep.q_star))
-        h_col_cur = float(height_fn(eq_col.q_star))
-        stroke = h_dep_cur - h_col_cur
-        gap = u_col - u_dep
-
-        # Objective: -stroke_weight * (h_dep - h_col) + 0.5 * gap_weight * (u_col - u_dep - target)^2
-        #            + 0.25 * ||theta||^2  (smooth, bounded regularizer)
-        d_loss_d_gap = gap_weight * (gap - target_energy_gap)
-
-        loss_dep_part = lambda q, th: -stroke_weight * height_fn(q) - d_loss_d_gap * potential_theta(q, th)
-        loss_col_part = lambda q, th: stroke_weight * height_fn(q) + d_loss_d_gap * potential_theta(q, th)
-
-        g_dep = implicit_equilibrium_grad(
-            eq_dep.q_star, eq_dep.lam_star, theta, potential_theta, constraint_theta, loss_dep_part
-        )
-        g_col = implicit_equilibrium_grad(
-            eq_col.q_star, eq_col.lam_star, theta, potential_theta, constraint_theta, loss_col_part
-        )
-        grad_total = g_dep + g_col + 0.5 * theta
-
-        loss_val = (
-            -stroke_weight * stroke
+    def objective(th_np: np.ndarray) -> Tuple[float, np.ndarray]:
+        # Every trial starts from the last accepted design, so a bad line-search trial leaves no trace.
+        # -stroke_weight * stroke + 0.5 * gap_weight * (gap - target)^2 + 0.25 * |theta|^2
+        new_eqs = [_track_equilibrium(e, th_eq, th_np, model) for e in eqs]
+        if any(e is None for e in new_eqs) or float(height_fn(new_eqs[0].q_star) - height_fn(new_eqs[1].q_star)) < 0.15:
+            return 1e3, np.zeros(3)  # a state was lost: make the line search shorten its step
+        theta = jnp.asarray(th_np)
+        h_dep, h_col = (float(height_fn(e.q_star)) for e in new_eqs)
+        gap = new_eqs[1].energy - new_eqs[0].energy
+        d_gap = gap_weight * (gap - target_energy_gap)
+        grad = 0.5 * np.array(th_np)
+        for sign, e in zip((-1.0, 1.0), new_eqs):
+            grad += np.asarray(
+                implicit_equilibrium_grad(
+                    e.q_star, e.lam_star, theta, potential_theta, constraint_theta,
+                    lambda q, th, s=sign: s * (stroke_weight * height_fn(q) + d_gap * potential_theta(q, th)),
+                )
+            )
+        loss = (
+            -stroke_weight * (h_dep - h_col)
             + 0.5 * gap_weight * (gap - target_energy_gap) ** 2
-            + 0.25 * float(jnp.sum(theta * theta))
+            + 0.25 * float(np.sum(th_np * th_np))
         )
-        d_col = float(min_panel_distance(eq_col.q_star.reshape((n_verts, 3)), pairs))
-        gnorm = float(jnp.linalg.norm(grad_total))
+        seen[np.asarray(th_np).tobytes()] = (loss, grad, {
+            "stroke": h_dep - h_col,
+            "h_dep": h_dep,
+            "h_col": h_col,
+            "gap": gap,
+            "min_d_col": model.panel_distance(new_eqs[1].q_star),
+            "n_crossings": model.crossings(new_eqs[1].q_star),
+            "max_c": max(e.constraint_residual for e in new_eqs),
+        }, new_eqs)
+        return loss, grad
 
-        thetas_hist.append(np.asarray(theta).copy())
-        losses_hist.append(loss_val)
-        gnorms_hist.append(gnorm)
-        metrics_hist.append(
-            {
-                "stroke": stroke,
-                "h_dep": h_dep_cur,
-                "h_col": h_col_cur,
-                "gap": gap,
-                "min_d_col": d_col,
-                "max_c": max(eq_dep.constraint_residual, eq_col.constraint_residual),
-            }
-        )
-        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
+    def record(xk: np.ndarray) -> None:
+        nonlocal eqs, th_eq
+        th_new = np.array(xk)
+        if th_new.tobytes() not in seen:
+            objective(th_new)
+        xk, (loss, grad, metrics, eqs) = th_new, seen[th_new.tobytes()]
+        th_eq = xk
+        seen.clear()
+        thetas_hist.append(xk)
+        losses_hist.append(loss)
+        gnorms_hist.append(_projected_grad_norm(xk, grad, bounds))
+        metrics_hist.append(metrics)
+        if verbose:
             print(
-                f"[IFT {name:20s} step {step:2d}] stroke={stroke:.3f} (h_col={h_col_cur:.3f}) "
-                f"gap={gap:+.3f} min_d_col={d_col:.4f} |g|={gnorm:.3f}"
+                f"[IFT {name:20s} iter {len(losses_hist) - 1:2d}] loss={loss:+.5f} stroke={metrics['stroke']:.3f} "
+                f"gap={metrics['gap']:+.3f} min_d_col={metrics['min_d_col']:.4f} |pg|={gnorms_hist[-1]:.1e}"
             )
 
-        updates, opt_state = optimizer.update(grad_total, opt_state, theta)
-        # Backtrack design step if a large jump would collapse the bistable pair into one branch
-        step_scale = 1.0
-        for _ in range(6):
-            th_try = jnp.clip(optax.apply_updates(theta, updates * step_scale), theta_lo, theta_hi)
-            eq_dep_try = solve_constrained_equilibrium(eq_dep.q_star, th_try, potential_theta, constraint_theta)
-            eq_col_try = solve_constrained_equilibrium(eq_col.q_star, th_try, potential_theta, constraint_theta)
-            if float(height_fn(eq_dep_try.q_star) - height_fn(eq_col_try.q_star)) > 0.15:
-                theta, eq_dep, eq_col = th_try, eq_dep_try, eq_col_try
-                break
-            step_scale *= 0.5
-        else:
-            break
-
-    q_dep_np = np.asarray(eq_dep.q_star).reshape((n_verts, 3))
-    q_col_np = np.asarray(eq_col.q_star).reshape((n_verts, 3))
-    d_dep = float(min_panel_distance(jnp.asarray(q_dep_np), pairs))
-    d_col = float(min_panel_distance(jnp.asarray(q_col_np), pairs))
-    stroke_f = float(height_fn(eq_dep.q_star) - height_fn(eq_col.q_star))
+    _minimize_design(objective, theta_init, bounds, n_opt_steps, record)
+    theta_opt = thetas_hist[-1]
+    eq_dep, eq_col = eqs
 
     return KreslingThicknessDesignResult(
         name=name,
         thickness=float(thickness),
         kappa=float(kappa),
         theta_init=theta_init,
-        theta_opt=np.asarray(theta).copy(),
-        q_dep=q_dep_np,
-        q_col=q_col_np,
+        theta_opt=theta_opt.copy(),
+        q_dep=np.asarray(eq_dep.q_star).reshape((-1, 3)),
+        q_col=np.asarray(eq_col.q_star).reshape((-1, 3)),
         energy_dep=eq_dep.energy,
         energy_col=eq_col.energy,
         energy_gap=eq_col.energy - eq_dep.energy,
-        stroke=stroke_f,
-        min_panel_distance_dep=d_dep,
-        min_panel_distance_col=d_col,
+        stroke=float(height_fn(eq_dep.q_star) - height_fn(eq_col.q_star)),
+        min_panel_distance_dep=model.panel_distance(eq_dep.q_star),
+        min_panel_distance_col=model.panel_distance(eq_col.q_star),
+        n_panel_crossings_col=model.crossings(eq_col.q_star),
         max_constraint_residual=max(eq_dep.constraint_residual, eq_col.constraint_residual),
         history=InverseDesignHistory(thetas_hist, losses_hist, gnorms_hist, metrics_hist),
     )
 
 
-def optimize_stent_thickness_ift(
-    thickness: float = 0.25,
-    kappa: float = 500.0,
-    n_circ: int = 4,
-    a: float = 1.0,
-    b: float = 1.0,
-    deployment_angle_deg: float = 35.0,
-    k_hinge: float = 1.0,
-    actuation_reg: float = 0.03,
-    n_opt_steps: int = 25,
-    learning_rate: float = 0.06,
-    contact_model: str = "ipc",
-    name: str = "stent_finite_thickness_ift",
-    verbose: bool = True,
-) -> StentThicknessDesignResult:
-    """Optimize a deployable Kuribayashi-You waterbomb stent for radial crimping via IFT.
-
-    Uses the exact rigid-bar manifold ``c(q) = 0`` coupled with a symmetric 6-DOF Eckart
-    center-of-mass / rotation gauge (50 constraints on 60 DOFs for ``n_circ = 4``).
-    Design vector ``theta = (delta_phi_mid, delta_phi_diag, delta_phi_vert)`` programs
-    the three symmetry-distinct interior crease families to minimize the crimped radial
-    footprint ``mean(x_i^2 + y_i^2)`` under regular actuation effort.
-
-    With ``kappa = 0.0`` (zero-thickness baseline), optimization crushes panels through
-    the stent axis into severe self-intersection (``min_d -> 0``, vertical boundary
-    creases inverted past ``-180 deg``). With ``kappa > 0.0`` (finite-thickness C2 VF/EE
-    IPC barrier differentiated directly inside the KKT adjoint), the stent achieves large
-    radial compaction while halting cleanly at the physical wall-thickness boundary.
-    """
+def _stent_design_model(
+    thickness: float,
+    kappa: float,
+    contact_model: str,
+    n_circ: int,
+    a: float,
+    b: float,
+    deployment_angle_deg: float,
+    k_hinge: float,
+) -> _DesignModel:
     from manifold_chmc.geometry import make_cylindrical_stent
 
     if n_circ < 3:
@@ -1052,7 +1153,6 @@ def optimize_stent_thickness_ift(
     m_mid_j = jnp.asarray(is_mid_vert, dtype=jnp.float64)
     m_diag_j = jnp.asarray(is_diag, dtype=jnp.float64)
     m_vert_j = jnp.asarray(is_vert_bnd, dtype=jnp.float64)
-    vert_mask_np = is_vert_bnd > 0.5
 
     def constraint_fn(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
         del theta
@@ -1063,113 +1163,135 @@ def optimize_stent_thickness_ift(
         rot = jnp.mean(jnp.cross(q_ref - com_ref, q - q_ref), axis=0)
         return jnp.concatenate([bar_c, trans, rot], axis=0)
 
-    def potential_theta(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
-        q = q_flat.reshape((n_verts, 3))
+    def elastic(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
         rest_a = phi_dep + theta[0] * m_mid_j + theta[1] * m_diag_j + theta[2] * m_vert_j
-        u = hinge_energy(q, hinges_j, rest_a, k_hinge_j)
-        if kappa > 0.0:
-            if contact_model == "ipc":
-                u = u + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
-            elif contact_model == "quadratic":
-                u = u + quadratic_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
-            else:
-                raise ValueError(f"Unknown contact_model {contact_model!r}; expected 'ipc' or 'quadratic'.")
-        return u
+        return hinge_energy(q_flat.reshape((n_verts, 3)), hinges_j, rest_a, k_hinge_j)
+
+    return _DesignModel(
+        mesh=m_dep,
+        pairs=pairs,
+        vert_mask=is_vert_bnd > 0.5,
+        potential=_with_contact(elastic, pairs, thickness, kappa, contact_model),
+        constraint=constraint_fn,
+        q_starts=(m_dep.vertices.reshape(-1),),
+    )
+
+
+def _stent_radii(q: np.ndarray) -> Tuple[float, float, float]:
+    """``(r_rms, r_max, r_in)`` of the vertices around the tube axis."""
+    rad = np.linalg.norm(np.asarray(q).reshape((-1, 3))[:, :2], axis=-1)
+    return float(np.sqrt(np.mean(rad * rad))), float(np.max(rad)), float(np.min(rad))
+
+
+def optimize_stent_thickness_ift(
+    thickness: float = CARDSTOCK_THICKNESS,
+    kappa: float = CARDSTOCK_KAPPA,
+    n_circ: int = 4,
+    a: float = 1.0,
+    b: float = 1.0,
+    deployment_angle_deg: float = 35.0,
+    k_hinge: float = 1.0,
+    actuation_reg: float = 0.03,
+    n_opt_steps: int = 60,
+    n_path_frames: int = 25,
+    contact_model: str = "ipc",
+    name: str = "stent_finite_thickness_ift",
+    verbose: bool = True,
+) -> StentThicknessDesignResult:
+    """Optimize a deployable Kuribayashi-You waterbomb stent for radial crimping via IFT.
+
+    Uses the exact rigid-bar manifold ``c(q) = 0`` coupled with a symmetric 6-DOF Eckart
+    center-of-mass / rotation gauge (50 constraints on 60 DOFs for ``n_circ = 4``).
+    Design vector ``theta = (delta_phi_mid, delta_phi_diag, delta_phi_vert)`` programs
+    the three symmetry-distinct interior crease families to minimize the crimped radial
+    footprint ``mean(x_i^2 + y_i^2) + actuation_reg * |theta|^2``.
+
+    ``kappa = 0.0`` is the zero-thickness baseline: the model has no contact, so its panels may
+    pass through each other. ``kappa > 0.0`` puts the VF/EE IPC barrier inside the KKT adjoint and
+    rejects every state with crossed panels. ``q_trajectory`` is the actuation path from the
+    deployed tube (``theta = 0``) to the crimped one in ``n_path_frames`` equal steps.
+    """
+    if n_opt_steps < 1:
+        raise ValueError(f"n_opt_steps ({n_opt_steps}) must be >= 1.")
+    model = _stent_design_model(thickness, kappa, contact_model, n_circ, a, b, deployment_angle_deg, k_hinge)
 
     def loss_fn(q_flat: jnp.ndarray, theta: jnp.ndarray) -> jnp.ndarray:
-        q = q_flat.reshape((n_verts, 3))
-        r_sq = q[:, 0] ** 2 + q[:, 1] ** 2
-        return jnp.mean(r_sq) + actuation_reg * jnp.sum(theta * theta)
+        q = q_flat.reshape((-1, 3))
+        return jnp.mean(q[:, 0] ** 2 + q[:, 1] ** 2) + actuation_reg * jnp.sum(theta * theta)
 
-    r0 = np.linalg.norm(m_dep.vertices[:, :2], axis=-1)
-    r_rms_dep = float(np.sqrt(np.mean(r0 * r0)))
-    r_max_dep = float(np.max(r0))
-    r_in_dep = float(np.min(r0))
-    min_d_dep = float(min_panel_distance(q_ref, pairs))
-
-    theta = jnp.array([-0.2, 0.2, -0.2], dtype=jnp.float64)
-    theta_init = np.asarray(theta).copy()
-    eq = solve_constrained_equilibrium(q_ref.reshape(-1), theta, potential_theta, constraint_fn)
-    if not eq.converged:
-        raise RuntimeError(f"Initial stent KKT equilibrium failed to converge (|c|={eq.constraint_residual:.2e}).")
-
-    optimizer = optax.chain(optax.clip_by_global_norm(3.0), optax.adam(learning_rate=learning_rate))
-    opt_state = optimizer.init(theta)
+    rest = solve_constrained_equilibrium(
+        jnp.asarray(model.q_starts[0]), jnp.zeros(3), model.potential, model.constraint
+    )
+    theta_init = np.array([-0.2, 0.2, -0.2])
+    bounds = [(-1.8, 1.8)] * 3
+    th_eq, eq = theta_init, _track_equilibrium(rest, np.zeros(3), theta_init, model) if rest.converged else None
+    if eq is None:
+        raise RuntimeError("The initial stent equilibrium did not converge.")
 
     thetas_hist: List[np.ndarray] = []
     losses_hist: List[float] = []
     gnorms_hist: List[float] = []
     metrics_hist: List[Dict[str, float]] = []
-    traj_frames: List[np.ndarray] = [m_dep.vertices.copy()]
+    seen: Dict[bytes, tuple] = {}
 
-    max_c_seen = eq.constraint_residual
-    max_stat_seen = eq.stationarity_residual
+    def state_metrics(e: ConstrainedEquilibrium) -> Dict[str, float]:
+        r_rms, r_max, r_in = _stent_radii(e.q_star)
+        return {
+            "r_rms": r_rms,
+            "r_max": r_max,
+            "r_in": r_in,
+            "min_d": model.panel_distance(e.q_star),
+            "n_crossings": model.crossings(e.q_star),
+            "vert_phi_deg": model.vert_dihedral_deg(e.q_star),
+            "max_c": e.constraint_residual,
+            "max_stat": e.stationarity_residual,
+        }
 
-    for step in range(n_opt_steps):
-        grad_total = implicit_equilibrium_grad(
-            eq.q_star, eq.lam_star, theta, potential_theta, constraint_fn, loss_fn
+    def objective(th_np: np.ndarray) -> Tuple[float, np.ndarray]:
+        new_eq = _track_equilibrium(eq, th_eq, th_np, model)
+        if new_eq is None:
+            return 1e3, np.zeros(3)  # the state was lost: make the line search shorten its step
+        theta = jnp.asarray(th_np)
+        loss = float(loss_fn(new_eq.q_star, theta))
+        grad = np.array(
+            implicit_equilibrium_grad(new_eq.q_star, new_eq.lam_star, theta, model.potential, model.constraint, loss_fn)
         )
-        loss_val = float(loss_fn(eq.q_star, theta))
-        gnorm = float(jnp.linalg.norm(grad_total))
+        seen[np.asarray(th_np).tobytes()] = (loss, grad, state_metrics(new_eq), new_eq)
+        return loss, grad
 
-        q3 = np.asarray(eq.q_star).reshape((n_verts, 3))
-        r_cur = np.linalg.norm(q3[:, :2], axis=-1)
-        r_rms_cur = float(np.sqrt(np.mean(r_cur * r_cur)))
-        r_max_cur = float(np.max(r_cur))
-        r_in_cur = float(np.min(r_cur))
-        min_d_cur = float(min_panel_distance(jnp.asarray(q3), pairs))
-        vert_phi = float(np.mean(np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(q3), hinges_j))[vert_mask_np])))
-
-        thetas_hist.append(np.asarray(theta).copy())
-        losses_hist.append(loss_val)
-        gnorms_hist.append(gnorm)
-        metrics_hist.append(
-            {
-                "r_rms": r_rms_cur,
-                "r_max": r_max_cur,
-                "r_in": r_in_cur,
-                "min_d": min_d_cur,
-                "vert_phi_deg": vert_phi,
-                "max_c": eq.constraint_residual,
-                "max_stat": eq.stationarity_residual,
-            }
-        )
-        traj_frames.append(q3.copy())
-        max_c_seen = max(max_c_seen, eq.constraint_residual)
-        max_stat_seen = max(max_stat_seen, eq.stationarity_residual)
-
-        if verbose and (step % 5 == 0 or step == n_opt_steps - 1):
+    def record(xk: np.ndarray) -> None:
+        nonlocal eq, th_eq
+        th_new = np.array(xk)
+        if th_new.tobytes() not in seen:
+            objective(th_new)
+        xk, (loss, grad, m, eq) = th_new, seen[th_new.tobytes()]
+        th_eq = xk
+        seen.clear()
+        thetas_hist.append(xk)
+        losses_hist.append(loss)
+        gnorms_hist.append(_projected_grad_norm(xk, grad, bounds))
+        metrics_hist.append(m)
+        if verbose:
             print(
-                f"[STENT-IFT {name:20s} step {step:2d}] r_max={r_max_cur:.4f} r_rms={r_rms_cur:.4f} "
-                f"r_in={r_in_cur:.4f} min_d={min_d_cur:.4f} phi_v={vert_phi:+.1f}deg |c|={eq.constraint_residual:.1e}"
+                f"[STENT-IFT {name:20s} iter {len(losses_hist) - 1:2d}] loss={loss:.5f} r_max={m['r_max']:.4f} "
+                f"r_in={m['r_in']:.4f} min_d={m['min_d']:.4f} phi_v={m['vert_phi_deg']:+.1f}deg |pg|={gnorms_hist[-1]:.1e}"
             )
 
-        updates, opt_state = optimizer.update(grad_total, opt_state, theta)
-        step_scale = 1.0
-        for _ in range(6):
-            th_try = jnp.clip(optax.apply_updates(theta, updates * step_scale), -1.8, 1.8)
-            eq_try = solve_constrained_equilibrium(eq.q_star, th_try, potential_theta, constraint_fn)
-            if eq_try.converged:
-                theta, eq = th_try, eq_try
-                break
-            step_scale *= 0.5
-        else:
-            break
+    _minimize_design(objective, theta_init, bounds, n_opt_steps, record)
+    theta_opt = thetas_hist[-1]
 
-    q_final = np.asarray(eq.q_star).reshape((n_verts, 3))
-    r_final = np.linalg.norm(q_final[:, :2], axis=-1)
-    r_rms_f = float(np.sqrt(np.mean(r_final * r_final)))
-    r_max_f = float(np.max(r_final))
-    r_in_f = float(np.min(r_final))
-    min_d_f = float(min_panel_distance(jnp.asarray(q_final), pairs))
-    vert_phi_f = float(
-        np.mean(np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(q_final), hinges_j))[vert_mask_np]))
-    )
-    area_comp_pct = float(100.0 * (1.0 - (r_max_f / r_max_dep) ** 2))
-    min_d_opt = min(min(m["min_d"] for m in metrics_hist), min_d_f)
-    max_c_seen = max(max_c_seen, eq.constraint_residual)
-    max_stat_seen = max(max_stat_seen, eq.stationarity_residual)
-    traj_frames.append(q_final.copy())
+    path, path_metrics = [rest], [state_metrics(rest)]
+    for k in range(1, n_path_frames + 1):
+        nxt = _track_equilibrium(
+            path[-1], (k - 1) / n_path_frames * theta_opt, k / n_path_frames * theta_opt, model
+        )
+        if nxt is None:
+            raise RuntimeError(f"The actuation path stopped at frame {k} of {n_path_frames}.")
+        path.append(nxt)
+        path_metrics.append(state_metrics(nxt))
+    q_final = np.asarray(path[-1].q_star).reshape((-1, 3))
+    (r_rms_dep, r_max_dep, r_in_dep), (r_rms_f, r_max_f, r_in_f) = _stent_radii(model.q_starts[0]), _stent_radii(q_final)
+    all_metrics = metrics_hist + path_metrics
 
     return StentThicknessDesignResult(
         name=name,
@@ -1177,31 +1299,32 @@ def optimize_stent_thickness_ift(
         thickness=float(thickness),
         kappa=float(kappa),
         theta_init=theta_init,
-        theta_opt=np.asarray(theta).copy(),
-        q_dep=m_dep.vertices.copy(),
+        theta_opt=theta_opt.copy(),
+        q_dep=model.mesh.vertices.copy(),
         q_crimped=q_final,
-        q_trajectory=np.stack(traj_frames, axis=0),
+        q_trajectory=np.stack([np.asarray(e.q_star).reshape((-1, 3)) for e in path], axis=0),
         r_rms_dep=r_rms_dep,
         r_rms_crimped=r_rms_f,
         r_max_dep=r_max_dep,
         r_max_crimped=r_max_f,
         r_in_dep=r_in_dep,
         r_in_crimped=r_in_f,
-        area_compaction_pct=area_comp_pct,
-        min_panel_distance_dep=min_d_dep,
-        min_panel_distance_crimped=min_d_f,
-        min_panel_distance_during_opt=min_d_opt,
-        vert_dihedral_deg_crimped=vert_phi_f,
-        max_constraint_residual=max_c_seen,
-        max_stationarity_residual=max_stat_seen,
+        area_compaction_pct=float(100.0 * (1.0 - (r_max_f / r_max_dep) ** 2)),
+        min_panel_distance_dep=model.panel_distance(model.q_starts[0]),
+        min_panel_distance_crimped=model.panel_distance(q_final),
+        min_panel_distance_during_opt=min(m["min_d"] for m in all_metrics),
+        n_path_crossings=int(sum(m["n_crossings"] > 0 for m in path_metrics)),
+        vert_dihedral_deg_crimped=model.vert_dihedral_deg(q_final),
+        max_constraint_residual=max(m["max_c"] for m in all_metrics),
+        max_stationarity_residual=max(m["max_stat"] for m in all_metrics),
         history=InverseDesignHistory(thetas_hist, losses_hist, gnorms_hist, metrics_hist),
     )
 
 
 def evaluate_kresling_under_thick_physics(
     theta: np.ndarray | jnp.ndarray,
-    thickness: float = 0.16,
-    kappa: float = 500.0,
+    thickness: float = CARDSTOCK_THICKNESS,
+    kappa: float = CARDSTOCK_KAPPA,
     target_energy_gap: float = 0.0,
     n_sides: int = 4,
     radius: float = 1.0,
@@ -1212,222 +1335,156 @@ def evaluate_kresling_under_thick_physics(
     k_hinge: float = 1.0,
     stroke_weight: float = 2.0,
     gap_weight: float = 1.0,
-    n_continuation: int = 12,
 ) -> Dict[str, float | bool]:
-    """Evaluate any Kresling design ``theta`` inside the SAME finite-thickness IPC physical model.
+    """Evaluate any Kresling design ``theta`` in the same finite-thickness IPC model.
 
-    Smoothly continues ``t * theta`` for ``t in [0, 1]`` from the initial non-intersecting
-    deployed and collapsed equilibria under full 3D VF/EE IPC (``kappa > 0``). This yields a
-    non-tautological apples-to-apples test of a zero-thickness optimum ``theta_zero`` vs. a
-    contact-aware optimum ``theta_IPC`` when both are physically realized in thick sheet.
+    Follows ``t * theta`` for ``t in [0, 1]`` from the initial deployed and collapsed equilibria,
+    so a zero-thickness optimum and a contact-aware optimum are compared under equal physics.
+    ``converged`` is false when either state could not be followed all the way.
     """
-    dual = kresling_dual_state(n_sides, radius, h_dep_init, tw_dep_init)
-    if dual is None:
-        raise ValueError("Invalid initial Kresling geometry.")
-    h_col_init, tw_col_init = dual
-    m_dep = make_kresling_cell(n_sides, radius, h_dep_init, tw_dep_init)
-    m_col = make_kresling_cell(n_sides, radius, h_col_init, tw_col_init)
-    n_verts = 2 * n_sides
-
-    top_bars, top_l0, vert_bars, vert_l0, diag_bars, diag_l0 = [], [], [], [], [], []
-    for (u, v), l0 in zip(m_dep.bars, m_dep.bar_rest_lengths):
-        u, v = int(u), int(v)
-        if u < n_sides and v < n_sides:
-            continue
-        if u >= n_sides and v >= n_sides:
-            top_bars.append((u, v))
-            top_l0.append(float(l0))
-        elif v - u == n_sides:
-            vert_bars.append((u, v))
-            vert_l0.append(float(l0))
-        else:
-            diag_bars.append((u, v))
-            diag_l0.append(float(l0))
-
-    top_bars_j = jnp.array(top_bars, dtype=jnp.int32)
-    top_l0_j = jnp.array(top_l0, dtype=jnp.float64)
-    vert_bars_j = jnp.array(vert_bars, dtype=jnp.int32)
-    vert_l0_j = jnp.array(vert_l0, dtype=jnp.float64)
-    diag_bars_j = jnp.array(diag_bars, dtype=jnp.int32)
-    diag_l0_j = jnp.array(diag_l0, dtype=jnp.float64)
-    bot_ref = jnp.asarray(m_dep.vertices[:n_sides], dtype=jnp.float64)
-
-    chords_list, chord_l0_list = [], []
-    if n_sides >= 4:
-        step = n_sides // 2
-        for i in range(n_sides // 2 if n_sides % 2 == 0 else n_sides):
-            u, v = n_sides + i, n_sides + (i + step) % n_sides
-            chords_list.append((u, v))
-            chord_l0_list.append(float(np.linalg.norm(m_dep.vertices[v] - m_dep.vertices[u])))
-    chords = jnp.array(chords_list, dtype=jnp.int32) if chords_list else jnp.zeros((0, 2), dtype=jnp.int32)
-    chord_l0 = jnp.array(chord_l0_list, dtype=jnp.float64) if chord_l0_list else jnp.zeros((0,), dtype=jnp.float64)
-    k_chord_j = jnp.full((chords.shape[0],), float(k_chord), dtype=jnp.float64)
-    k_diag_j = jnp.full((len(diag_bars),), float(k_diag), dtype=jnp.float64)
-
-    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
-    is_vert_np = (m_dep.hinges[:, 2] - m_dep.hinges[:, 1]) == n_sides
-    is_vert_hinge = jnp.asarray(is_vert_np, dtype=jnp.float64)
-    phi_dep0 = dihedral_angles(jnp.asarray(m_dep.vertices), hinges_j)
-    phi_col0 = dihedral_angles(jnp.asarray(m_col.vertices), hinges_j)
-    phi_mid = jnp.arctan2(jnp.sin(phi_dep0) + jnp.sin(phi_col0), jnp.cos(phi_dep0) + jnp.cos(phi_col0))
-    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
-    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
-
-    def constraint_theta(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
-        q = q_flat.reshape((n_verts, 3))
-        pin = (q[:n_sides] - bot_ref).reshape(-1)
-        d_top = q[top_bars_j[:, 1]] - q[top_bars_j[:, 0]]
-        c_top = 0.5 * (jnp.sum(d_top * d_top, axis=-1) - top_l0_j * top_l0_j)
-        d_vert = q[vert_bars_j[:, 1]] - q[vert_bars_j[:, 0]]
-        l_vert = vert_l0_j + th[0]
-        c_vert = 0.5 * (jnp.sum(d_vert * d_vert, axis=-1) - l_vert * l_vert)
-        return jnp.concatenate([pin, c_top, c_vert], axis=0)
-
-    def potential_theta(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
-        q = q_flat.reshape((n_verts, 3))
-        l_diag = diag_l0_j + th[1]
-        rest_a = phi_mid + th[2] * is_vert_hinge
-        return (
-            bar_energy(q, diag_bars_j, l_diag, k_diag_j)
-            + bar_energy(q, chords, chord_l0, k_chord_j)
-            + hinge_energy(q, hinges_j, rest_a, k_hinge_j)
-            + ipc_contact_energy(q, pairs, thickness=thickness, kappa=kappa)
-        )
-
-    th_target = jnp.asarray(theta, dtype=jnp.float64)
-    q_dep = jnp.asarray(m_dep.vertices.reshape(-1), dtype=jnp.float64)
-    q_col = jnp.asarray(m_col.vertices.reshape(-1), dtype=jnp.float64)
-    eq_dep = solve_constrained_equilibrium(q_dep, jnp.zeros_like(th_target), potential_theta, constraint_theta)
-    eq_col = solve_constrained_equilibrium(q_col, jnp.zeros_like(th_target), potential_theta, constraint_theta)
-    for frac in np.linspace(1.0 / max(n_continuation, 1), 1.0, max(n_continuation, 1)):
-        th_f = float(frac) * th_target
-        eq_dep = solve_constrained_equilibrium(eq_dep.q_star, th_f, potential_theta, constraint_theta)
-        eq_col = solve_constrained_equilibrium(eq_col.q_star, th_f, potential_theta, constraint_theta)
-
-    q_dep3 = eq_dep.q_star.reshape((n_verts, 3))
-    q_col3 = eq_col.q_star.reshape((n_verts, 3))
-    h_dep = float(jnp.mean(q_dep3[n_sides:, 2]))
-    h_col = float(jnp.mean(q_col3[n_sides:, 2]))
-    stroke = h_dep - h_col
-    gap = float(eq_col.energy - eq_dep.energy)
-    ipc_col = float(ipc_contact_energy(q_col3, pairs, thickness=thickness, kappa=kappa))
-    min_d_col = float(min_panel_distance(q_col3, pairs))
-    phi_v = float(np.mean(np.rad2deg(np.asarray(dihedral_angles(q_col3, hinges_j))[is_vert_np])))
-    true_loss = float(
-        -stroke_weight * stroke
-        + 0.5 * gap_weight * (gap - target_energy_gap) ** 2
-        + 0.25 * float(jnp.sum(th_target * th_target))
+    model = _kresling_design_model(
+        thickness, kappa, "ipc", n_sides, radius, h_dep_init, tw_dep_init, k_diag, k_chord, k_hinge
     )
+    th = np.asarray(theta, dtype=np.float64)
+    eqs, converged = [], True
+    for q0 in model.q_starts:
+        start = solve_constrained_equilibrium(jnp.asarray(q0), jnp.zeros(3), model.potential, model.constraint)
+        end = _track_equilibrium(start, np.zeros(3), th, model) if start.converged else None
+        converged = converged and end is not None
+        eqs.append(start if end is None else end)
+    eq_dep, eq_col = eqs
+    h_dep, h_col = (float(jnp.mean(e.q_star.reshape((-1, 3))[n_sides:, 2])) for e in eqs)
+    gap = float(eq_col.energy - eq_dep.energy)
     return {
         "thickness": float(thickness),
         "kappa": float(kappa),
         "h_dep": h_dep,
         "h_col": h_col,
-        "stroke": stroke,
+        "stroke": h_dep - h_col,
         "energy_dep": float(eq_dep.energy),
         "energy_col": float(eq_col.energy),
         "energy_gap": gap,
-        "ipc_contact_energy_col": ipc_col,
-        "min_panel_distance_col": min_d_col,
-        "vert_dihedral_deg_col": phi_v,
-        "true_objective_loss": true_loss,
+        "ipc_contact_energy_col": float(
+            ipc_contact_energy(eq_col.q_star.reshape((-1, 3)), model.pairs, thickness=thickness, kappa=kappa)
+        ),
+        "min_panel_distance_col": model.panel_distance(eq_col.q_star),
+        "n_panel_crossings": model.crossings(eq_dep.q_star) + model.crossings(eq_col.q_star),
+        "vert_dihedral_deg_col": model.vert_dihedral_deg(eq_col.q_star),
+        "min_reduced_hessian_eig": min(e.min_reduced_hessian_eig for e in eqs),
+        "true_objective_loss": float(
+            -stroke_weight * (h_dep - h_col)
+            + 0.5 * gap_weight * (gap - target_energy_gap) ** 2
+            + 0.25 * float(np.sum(th * th))
+        ),
         "max_constraint_residual": max(eq_dep.constraint_residual, eq_col.constraint_residual),
-        "converged": bool(eq_dep.converged and eq_col.converged),
+        "converged": converged,
+    }
+
+
+def kresling_snap_path(
+    theta: np.ndarray | jnp.ndarray,
+    thickness: float = CARDSTOCK_THICKNESS,
+    kappa: float = CARDSTOCK_KAPPA,
+    n_steps: int = 24,
+    n_sides: int = 4,
+    radius: float = 1.0,
+    h_dep_init: float = 1.55,
+    tw_dep_init: float = 20.0,
+    k_diag: float = 1200.0,
+    k_chord: float = 200.0,
+    k_hinge: float = 1.0,
+) -> Dict[str, object]:
+    """Energy and panel stretch between the deployed and the collapsed state of one design.
+
+    The top-ring twist is the path variable, because the height is not monotone when the deployed
+    twist is negative. At each twist the energy is minimized over all other coordinates, so the
+    peak bounds the snap barrier from above. ``max_diagonal_stretch`` is the largest relative
+    change of a diagonal crease on the path: real sheet tears or buckles when it is too large, and
+    the model has no such limit.
+    """
+    model = _kresling_design_model(
+        thickness, kappa, "ipc", n_sides, radius, h_dep_init, tw_dep_init, k_diag, k_chord, k_hinge
+    )
+    th = np.asarray(theta, dtype=np.float64)
+    bottom = jnp.asarray(model.mesh.vertices[:n_sides])
+
+    def twist(q_flat: jnp.ndarray) -> jnp.ndarray:
+        top = q_flat.reshape((-1, 3))[n_sides:]
+        cross = jnp.sum(bottom[:, 0] * top[:, 1] - bottom[:, 1] * top[:, 0])
+        return jnp.arctan2(cross, jnp.sum(bottom[:, :2] * top[:, :2]))
+
+    ends = []
+    for q0 in model.q_starts:
+        eq = solve_constrained_equilibrium(jnp.asarray(q0), jnp.zeros(3), model.potential, model.constraint)
+        ends.append(_track_equilibrium(eq, np.zeros(3), th, model) if eq.converged else None)
+    if None in ends:
+        raise RuntimeError("Could not follow both stable states to this design.")
+    twist_dep, twist_col = (float(twist(e.q_star)) for e in ends)
+
+    held = model._replace(
+        potential=lambda q, x: model.potential(q, x[:3]),
+        constraint=lambda q, x: jnp.concatenate([model.constraint(q, x[:3]), jnp.array([twist(q) - x[3]])]),
+    )
+    bars = np.asarray(model.mesh.bars)
+    is_diag = (bars[:, 0] < n_sides) & (bars[:, 1] >= n_sides) & (bars[:, 1] - bars[:, 0] != n_sides)
+    diag, rest = bars[is_diag], np.asarray(model.mesh.bar_rest_lengths)[is_diag] + th[1]
+
+    twists = np.linspace(twist_dep, twist_col, n_steps + 1)
+    eq = solve_constrained_equilibrium(
+        ends[0].q_star, jnp.asarray([*th, twist_dep]), held.potential, held.constraint
+    )
+    energies, heights, stretch, crossings = [], [], [], 0
+    for i, tw in enumerate(twists):
+        if i:
+            eq = _track_equilibrium(eq, np.array([*th, twists[i - 1]]), np.array([*th, tw]), held, max_step=0.05)
+            if eq is None:
+                raise RuntimeError(f"Lost the snap path at a twist of {np.rad2deg(tw):.1f} degrees.")
+        q = np.asarray(eq.q_star).reshape((-1, 3))
+        energies.append(float(eq.energy))
+        heights.append(float(np.mean(q[n_sides:, 2])))
+        stretch.append(float(np.max(np.abs(np.linalg.norm(q[diag[:, 1]] - q[diag[:, 0]], axis=1) / rest - 1.0))))
+        crossings += model.crossings(eq.q_star)
+    return {
+        "thickness": float(thickness),
+        "kappa": float(kappa),
+        "twist_deg": np.rad2deg(twists).tolist(),
+        "energy": energies,
+        "height": heights,
+        "peak_energy": max(energies),
+        "barrier_to_collapse": max(energies) - ends[0].energy,
+        "barrier_to_deploy": max(energies) - ends[1].energy,
+        "end_energy_error": abs(energies[-1] - ends[1].energy),
+        "max_diagonal_stretch": max(stretch),
+        "n_panel_crossings": crossings,
     }
 
 
 def evaluate_stent_under_thick_physics(
     theta: np.ndarray | jnp.ndarray,
-    thickness: float = 0.25,
-    kappa: float = 500.0,
+    thickness: float = CARDSTOCK_THICKNESS,
+    kappa: float = CARDSTOCK_KAPPA,
     n_circ: int = 4,
     a: float = 1.0,
     b: float = 1.0,
     deployment_angle_deg: float = 35.0,
     k_hinge: float = 1.0,
     actuation_reg: float = 0.03,
-    n_continuation: int = 12,
 ) -> Dict[str, float | bool]:
-    """Evaluate any stent actuation design ``theta`` inside the SAME thick-walled IPC stent model.
+    """Evaluate any stent design ``theta`` in the same finite-thickness IPC model.
 
-    Smoothly continues ``t * theta`` for ``t in [0, 1]`` from the deployed waterbomb stent
-    under full 3D VF/EE IPC (``kappa > 0``), allowing an apples-to-apples comparison of
-    ``theta_zero`` vs. ``theta_IPC`` on crimped radius, actuation effort, contact stress,
-    and true objective loss inside identical real thick-panel physics.
+    Follows ``t * theta`` for ``t in [0, 1]`` from the deployed tube. ``converged`` is false when
+    the state could not be followed all the way.
     """
-    from manifold_chmc.geometry import make_cylindrical_stent
-
-    m_dep = make_cylindrical_stent(
-        n_circ=n_circ, n_axial=1, a=a, b=b,
-        deployment_angle_deg=deployment_angle_deg, branch="waterbomb",
+    model = _stent_design_model(thickness, kappa, "ipc", n_circ, a, b, deployment_angle_deg, k_hinge)
+    th = np.asarray(theta, dtype=np.float64)
+    start = solve_constrained_equilibrium(
+        jnp.asarray(model.q_starts[0]), jnp.zeros(3), model.potential, model.constraint
     )
-    n_verts = len(m_dep.vertices)
-    n_ring = 2 * n_circ
-    mid_lo, mid_hi = n_ring, n_ring + n_circ
-    top_lo = mid_hi
-
-    is_vert_bnd = np.zeros(len(m_dep.hinges), dtype=np.float64)
-    is_mid_vert = np.zeros(len(m_dep.hinges), dtype=np.float64)
-    is_diag = np.zeros(len(m_dep.hinges), dtype=np.float64)
-    for idx, (_, j, k, _) in enumerate(m_dep.hinges):
-        lo, hi = (int(j), int(k)) if j < k else (int(k), int(j))
-        if lo < n_ring and hi >= top_lo:
-            is_vert_bnd[idx] = 1.0
-        elif mid_lo <= lo < mid_hi or mid_lo <= hi < mid_hi:
-            v_ring = hi if mid_lo <= lo < mid_hi else lo
-            local_idx = v_ring - top_lo if v_ring >= top_lo else v_ring
-            if local_idx % 2 == 1:
-                is_mid_vert[idx] = 1.0
-            else:
-                is_diag[idx] = 1.0
-
-    q_ref = jnp.asarray(m_dep.vertices, dtype=jnp.float64)
-    com_ref = jnp.mean(q_ref, axis=0)
-    bars_j = jnp.asarray(m_dep.bars, dtype=jnp.int32)
-    l0_j = jnp.asarray(m_dep.bar_rest_lengths, dtype=jnp.float64)
-    hinges_j = jnp.asarray(m_dep.hinges, dtype=jnp.int32)
-    k_hinge_j = jnp.full((len(m_dep.hinges),), float(k_hinge), dtype=jnp.float64)
-    phi_dep = dihedral_angles(q_ref, hinges_j)
-    pairs = build_contact_pairs(m_dep, mollifier_factor=1e-3)
-
-    m_mid_j = jnp.asarray(is_mid_vert, dtype=jnp.float64)
-    m_diag_j = jnp.asarray(is_diag, dtype=jnp.float64)
-    m_vert_j = jnp.asarray(is_vert_bnd, dtype=jnp.float64)
-    vert_mask_np = is_vert_bnd > 0.5
-
-    def constraint_fn(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
-        del th
-        q = q_flat.reshape((n_verts, 3))
-        diff = q[bars_j[:, 1]] - q[bars_j[:, 0]]
-        bar_c = 0.5 * (jnp.sum(diff * diff, axis=-1) - l0_j * l0_j)
-        trans = jnp.mean(q - q_ref, axis=0)
-        rot = jnp.mean(jnp.cross(q_ref - com_ref, q - q_ref), axis=0)
-        return jnp.concatenate([bar_c, trans, rot], axis=0)
-
-    def potential_theta(q_flat: jnp.ndarray, th: jnp.ndarray) -> jnp.ndarray:
-        q = q_flat.reshape((n_verts, 3))
-        rest_a = phi_dep + th[0] * m_mid_j + th[1] * m_diag_j + th[2] * m_vert_j
-        return hinge_energy(q, hinges_j, rest_a, k_hinge_j) + ipc_contact_energy(
-            q, pairs, thickness=thickness, kappa=kappa
-        )
-
-    th_target = jnp.asarray(theta, dtype=jnp.float64)
-    eq = solve_constrained_equilibrium(q_ref.reshape(-1), jnp.zeros_like(th_target), potential_theta, constraint_fn)
-    for frac in np.linspace(1.0 / max(n_continuation, 1), 1.0, max(n_continuation, 1)):
-        eq = solve_constrained_equilibrium(eq.q_star, float(frac) * th_target, potential_theta, constraint_fn)
-
-    q3 = np.asarray(eq.q_star).reshape((n_verts, 3))
-    r0 = np.linalg.norm(m_dep.vertices[:, :2], axis=-1)
-    r_cur = np.linalg.norm(q3[:, :2], axis=-1)
-    r_max_dep = float(np.max(r0))
-    r_max_f = float(np.max(r_cur))
-    r_rms_f = float(np.sqrt(np.mean(r_cur * r_cur)))
-    r_in_f = float(np.min(r_cur))
-    act_sq = float(jnp.sum(th_target * th_target))
-    ipc_e = float(ipc_contact_energy(jnp.asarray(q3), pairs, thickness=thickness, kappa=kappa))
-    min_d_f = float(min_panel_distance(jnp.asarray(q3), pairs))
-    vert_phi = float(np.mean(np.rad2deg(np.asarray(dihedral_angles(jnp.asarray(q3), hinges_j))[vert_mask_np])))
-    true_loss = float(np.mean(r_cur * r_cur) + actuation_reg * act_sq)
+    end = _track_equilibrium(start, np.zeros(3), th, model) if start.converged else None
+    eq = start if end is None else end
+    r_max_dep = _stent_radii(model.q_starts[0])[1]
+    r_rms_f, r_max_f, r_in_f = _stent_radii(eq.q_star)
+    act_sq = float(np.sum(th * th))
     return {
         "thickness": float(thickness),
         "kappa": float(kappa),
@@ -1436,12 +1493,16 @@ def evaluate_stent_under_thick_physics(
         "r_in_crimped": r_in_f,
         "area_compaction_pct": float(100.0 * (1.0 - (r_max_f / r_max_dep) ** 2)),
         "actuation_norm_sq": act_sq,
-        "ipc_contact_energy": ipc_e,
-        "min_panel_distance_crimped": min_d_f,
-        "vert_dihedral_deg_crimped": vert_phi,
-        "true_objective_loss": true_loss,
+        "ipc_contact_energy": float(
+            ipc_contact_energy(eq.q_star.reshape((-1, 3)), model.pairs, thickness=thickness, kappa=kappa)
+        ),
+        "min_panel_distance_crimped": model.panel_distance(eq.q_star),
+        "n_panel_crossings": model.crossings(eq.q_star),
+        "vert_dihedral_deg_crimped": model.vert_dihedral_deg(eq.q_star),
+        "min_reduced_hessian_eig": eq.min_reduced_hessian_eig,
+        "true_objective_loss": r_rms_f**2 + actuation_reg * act_sq,
         "max_constraint_residual": float(eq.constraint_residual),
-        "converged": bool(eq.converged),
+        "converged": end is not None,
     }
 
 
@@ -1468,49 +1529,37 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
     # 1. Thermodynamic Free-Energy Inverse Design (PT-CHMC + optax)
     fe_res = optimize_kresling_free_energy(
         target_prob_col=0.80,
-        n_opt_steps=10,
-        learning_rate=0.05,
-        n_chains=6,
-        n_rounds=180,
-        burn_in_rounds=50,
+        n_opt_steps=15,
+        n_chains=8,
+        n_rounds=600,
+        burn_in_rounds=100,
+        n_val_rounds=2000,
         seed=seed,
         verbose=True,
     )
 
     # 2. Zero-Thickness vs. Finite-Thickness IFT Inverse Design (optax + exact KKT adjoint)
-    ift_zero = optimize_kresling_thickness_ift(
-        thickness=0.16, kappa=0.0, n_opt_steps=30, name="zero_thickness", verbose=True
-    )
-    ift_thick = optimize_kresling_thickness_ift(
-        thickness=0.16, kappa=500.0, n_opt_steps=30, name="finite_thickness", verbose=True
-    )
+    ift_zero = optimize_kresling_thickness_ift(kappa=0.0, name="zero_thickness")
+    ift_thick = optimize_kresling_thickness_ift(name="finite_thickness")
 
     # 2b. Deployable Cylindrical Waterbomb Stent: Zero- vs. Finite-Thickness IFT Crimping
-    stent_zero = optimize_stent_thickness_ift(
-        thickness=0.25, kappa=0.0, n_circ=4, deployment_angle_deg=35.0,
-        n_opt_steps=25, name="stent_zero_thickness", verbose=True,
-    )
-    stent_thick = optimize_stent_thickness_ift(
-        thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0,
-        n_opt_steps=25, name="stent_finite_thickness", verbose=True,
-    )
+    stent_zero = optimize_stent_thickness_ift(kappa=0.0, name="stent_zero_thickness")
+    stent_thick = optimize_stent_thickness_ift(name="stent_finite_thickness")
 
-    # 2c. Non-tautological same-thick-physics evaluation of theta_zero vs. theta_IPC
+    # 2c. Both designs in the same cardstock model. The contact-aware design was optimized on this
+    # model, so it is expected to win here; contact_baselines.py scores held-out thicknesses.
     kresling_same_thick_eval = {
-        "theta_zero_in_thick_physics": evaluate_kresling_under_thick_physics(
-            ift_zero.theta_opt, thickness=0.16, kappa=500.0
-        ),
-        "theta_ipc_in_thick_physics": evaluate_kresling_under_thick_physics(
-            ift_thick.theta_opt, thickness=0.16, kappa=500.0
-        ),
+        "theta_zero_in_thick_physics": evaluate_kresling_under_thick_physics(ift_zero.theta_opt),
+        "theta_ipc_in_thick_physics": evaluate_kresling_under_thick_physics(ift_thick.theta_opt),
+    }
+    kresling_snap_paths = {
+        "start_design": kresling_snap_path(np.zeros(3)),
+        "theta_zero_in_thick_physics": kresling_snap_path(ift_zero.theta_opt),
+        "theta_ipc_in_thick_physics": kresling_snap_path(ift_thick.theta_opt),
     }
     stent_same_thick_eval = {
-        "theta_zero_in_thick_physics": evaluate_stent_under_thick_physics(
-            stent_zero.theta_opt, thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0
-        ),
-        "theta_ipc_in_thick_physics": evaluate_stent_under_thick_physics(
-            stent_thick.theta_opt, thickness=0.25, kappa=500.0, n_circ=4, deployment_angle_deg=35.0
-        ),
+        "theta_zero_in_thick_physics": evaluate_stent_under_thick_physics(stent_zero.theta_opt),
+        "theta_ipc_in_thick_physics": evaluate_stent_under_thick_physics(stent_thick.theta_opt),
     }
 
     # 3. Export printable .svg cut-fold patterns and watertight solid .stl meshes
@@ -1523,11 +1572,11 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
     svg_files = {
         "kresling_zero_thickness": export_svg_pattern(
             base_kresling, out / "kresling_zero_thickness.svg", q=ift_zero.q_dep,
-            title=f"Zero-Thickness IFT Baseline (Self-Intersects, d_col={ift_zero.min_panel_distance_col:.3f})",
+            title="Kresling design optimized without panel contact",
         ),
         "kresling_finite_thickness": export_svg_pattern(
             base_kresling, out / "kresling_finite_thickness.svg", q=ift_thick.q_dep,
-            title=f"Finite-Thickness IPC+IFT Design (Snaps Cleanly, d_col={ift_thick.min_panel_distance_col:.3f})",
+            title="Kresling design optimized for 0.3 mm cardstock",
         ),
         "miura_2x2": export_svg_pattern(
             miura_2x2, out / "miura_ori_2x2.svg", title="Miura-ori 2x2 Tessellation"
@@ -1537,7 +1586,7 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
         ),
         "stent_ift_finite": export_svg_pattern(
             stent_wb4, out / "stent_ift_finite.svg", q=stent_thick.q_crimped,
-            title=f"Finite-Thickness IPC+IFT Stent (Area -{stent_thick.area_compaction_pct:.1f}%, d={stent_thick.min_panel_distance_crimped:.3f})",
+            title="Waterbomb stent designed for 0.3 mm cardstock, crimped state",
         ),
     }
 
@@ -1588,14 +1637,14 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
     plot_folding_animation_3d(
         stent_wb4,
         stent_thick.q_trajectory,
-        frame_labels=["deployed"] + [f"opt {i}" for i in range(len(stent_thick.q_trajectory) - 2)] + ["crimped"],
-        title="Finite-Thickness IPC+IFT Cylindrical Stent Crimping Trajectory",
+        frame_labels=[f"{100 * i / (len(stent_thick.q_trajectory) - 1):.0f}% actuated" for i in range(len(stent_thick.q_trajectory))],
+        title="Contact-Aware Cylindrical Stent: Actuation Path from Deployed to Crimped",
         save_html=out / "stent_ift_deployment.html",
     )
     plot_origami_mesh_3d(
         base_kresling,
         q=ift_thick.q_col,
-        title="Finite-Thickness IPC+IFT Optimized Kresling (Collapsed Equilibrium)",
+        title="Contact-Aware Kresling Design for 0.3 mm Cardstock (Collapsed Equilibrium)",
         save_html=out / "kresling_finite_collapsed_3d.html",
     )
 
@@ -1626,6 +1675,8 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "min_panel_distance_dep": stent_zero.min_panel_distance_dep,
             "min_panel_distance_crimped": stent_zero.min_panel_distance_crimped,
             "min_panel_distance_during_opt": stent_zero.min_panel_distance_during_opt,
+            "n_path_crossings": stent_zero.n_path_crossings,
+            "n_path_states": len(stent_zero.q_trajectory),
             "vert_dihedral_deg_crimped": stent_zero.vert_dihedral_deg_crimped,
             "max_constraint_residual": stent_zero.max_constraint_residual,
             "max_stationarity_residual": stent_zero.max_stationarity_residual,
@@ -1646,6 +1697,8 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "min_panel_distance_dep": stent_thick.min_panel_distance_dep,
             "min_panel_distance_crimped": stent_thick.min_panel_distance_crimped,
             "min_panel_distance_during_opt": stent_thick.min_panel_distance_during_opt,
+            "n_path_crossings": stent_thick.n_path_crossings,
+            "n_path_states": len(stent_thick.q_trajectory),
             "vert_dihedral_deg_crimped": stent_thick.vert_dihedral_deg_crimped,
             "max_constraint_residual": stent_thick.max_constraint_residual,
             "max_stationarity_residual": stent_thick.max_stationarity_residual,
@@ -1661,6 +1714,7 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "target_prob_col": fe_res.target_prob_b,
             "init_prob_col": fe_res.init_prob_b,
             "final_prob_col": fe_res.final_prob_b,
+            "final_prob_col_std_err": fe_res.final_prob_b_std_err,
             "theta_init": fe_res.theta_init.tolist(),
             "theta_opt": fe_res.theta_opt.tolist(),
             "final_min_panel_distance": fe_res.final_min_panel_distance,
@@ -1673,6 +1727,7 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "energy_gap": ift_zero.energy_gap,
             "min_panel_distance_dep": ift_zero.min_panel_distance_dep,
             "min_panel_distance_col": ift_zero.min_panel_distance_col,
+            "n_panel_crossings_col": ift_zero.n_panel_crossings_col,
             "min_panel_distance_during_opt": min(m["min_d_col"] for m in ift_zero.history.metrics),
             "max_constraint_residual": ift_zero.max_constraint_residual,
             "theta_opt": ift_zero.theta_opt.tolist(),
@@ -1685,12 +1740,14 @@ def run_phase5_pipeline(out_dir: str | Path = "exports", seed: int = 0) -> Dict[
             "energy_gap": ift_thick.energy_gap,
             "min_panel_distance_dep": ift_thick.min_panel_distance_dep,
             "min_panel_distance_col": ift_thick.min_panel_distance_col,
+            "n_panel_crossings_col": ift_thick.n_panel_crossings_col,
             "min_panel_distance_during_opt": min(m["min_d_col"] for m in ift_thick.history.metrics),
             "max_constraint_residual": ift_thick.max_constraint_residual,
             "theta_opt": ift_thick.theta_opt.tolist(),
             "history": _hist_dict(ift_thick.history),
         },
         "kresling_same_thick_physics_eval": kresling_same_thick_eval,
+        "kresling_snap_paths": kresling_snap_paths,
         **stent_summary,
         "svg_exports": {
             k: {
@@ -1922,7 +1979,7 @@ def optimize_niti_thermal_stent_ift(
 
     Couples martensite-to-austenite transformation ``alpha(T) = sigmoid((T - T_mid) / dT)``
     to both hinge rest angles ``phi_0(T; theta)`` and austenite stiffening ``k_h(T)`` under
-    exact rigid-bar + Eckart gauge holonomic constraints (50 constraints) and C^2 IPC contact.
+    exact rigid-bar + Eckart gauge holonomic constraints (50 constraints) and IPC contact.
     Jointly optimizes catheter-temp crimping (20 C) and body-temp target deployment (37 C).
     """
     from manifold_chmc.geometry import make_cylindrical_stent

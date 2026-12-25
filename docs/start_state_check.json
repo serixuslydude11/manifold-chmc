@@ -1,0 +1,65 @@
+{
+  "note": "Does the starting state change the result? Free-energy design (theta_opt of exports/phase5_results.json) sampled again with 4 x 8 chains x 2000 rounds, half of them started collapsed. Collapsed fraction of the cold replica per 250 rounds, and pooled over the second half.",
+  "runs": [
+    {
+      "start": "deployed",
+      "seed": 0,
+      "collapsed_fraction_per_250_rounds": [
+        0.439,
+        0.779,
+        0.861,
+        0.791,
+        0.835,
+        0.876,
+        0.908,
+        0.873
+      ]
+    },
+    {
+      "start": "deployed",
+      "seed": 11,
+      "collapsed_fraction_per_250_rounds": [
+        0.437,
+        0.783,
+        0.771,
+        0.847,
+        0.82,
+        0.813,
+        0.817,
+        0.857
+      ]
+    },
+    {
+      "start": "collapsed",
+      "seed": 12,
+      "collapsed_fraction_per_250_rounds": [
+        0.891,
+        0.776,
+        0.86,
+        0.722,
+        0.672,
+        0.839,
+        0.866,
+        0.818
+      ]
+    },
+    {
+      "start": "collapsed",
+      "seed": 13,
+      "collapsed_fraction_per_250_rounds": [
+        0.893,
+        0.846,
+        0.831,
+        0.827,
+        0.829,
+        0.747,
+        0.756,
+        0.808
+      ]
+    }
+  ],
+  "second_half_all_32_chains": {
+    "collapsed_fraction": 0.8208749999999999,
+    "std_error": 0.01613999677719119
+  }
+}

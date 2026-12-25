@@ -34,50 +34,61 @@
     0.36993226343305996
   ],
   "pt_chmc_from_highest": {
-    "label": "PT-CHMC (init highest-E CC)",
-    "init_branch": "CC",
+    "n_branches_total": 4,
     "n_branches_found": 4,
     "coverage": 1.0,
     "branch_counts": {
-      "0": 508,
-      "1": 1510,
-      "2": 4690,
-      "3": 3692
+      "0": 340,
+      "1": 1410,
+      "2": 4736,
+      "3": 3914
     },
-    "branch_probs": [
-      0.048846153846153845,
-      0.1451923076923077,
-      0.45096153846153847,
-      0.355
-    ],
-    "rhat_height": 1.0296795274649988,
-    "round_trips": 335,
-    "swap_rates": [
-      0.524,
-      0.54,
-      0.534,
-      0.516,
-      0.527,
-      0.527,
-      0.517,
-      0.513,
-      0.512
-    ],
+    "wall_time_s": 3197.4963852130004,
     "max_constraint_residual": 9.999889805101247e-12,
-    "max_tangent_residual": 7.000622304076387e-12,
-    "min_panel_distance": 0.05878519687003709,
+    "max_tangent_residual": 6.330935775622493e-12,
+    "min_panel_distance": 0.06924971740007248,
     "n_self_intersections": 0,
-    "wall_time_s": 120.03945474998909
+    "round_trips": 398,
+    "machine": "Linux x86_64",
+    "rhat_height": 1.0379626365174646,
+    "n_states_all_replicas": 128000,
+    "n_hits_all_replicas": 0,
+    "branch_probs": [
+      0.032692307692307694,
+      0.13557692307692307,
+      0.4553846153846154,
+      0.37634615384615383
+    ],
+    "branch_prob_std_errors": [
+      0.006615576281404387,
+      0.02106913608458598,
+      0.037125133947007685,
+      0.028403471356905827
+    ],
+    "rhat_branch_max": 1.0660747229705394,
+    "notes": "K=10, beta_min=0.04, 8x1600 rounds, jitter=0.15, swap=[0.59, 0.59, 0.56, 0.55, 0.53, 0.52, 0.52, 0.51, 0.5]; wall time from a machine shared with other jobs, not a benchmark",
+    "second_half_probs": [
+      0.026250000000000002,
+      0.0984375,
+      0.51125,
+      0.3640625
+    ],
+    "second_half_std_errors": [
+      0.0066982140476825195,
+      0.016014345549939187,
+      0.04369384150786339,
+      0.0433732181087263
+    ]
   },
   "pooled_pt_chmc_probs": [
-    0.054038461538461535,
-    0.15826923076923077,
-    0.42682692307692305,
-    0.36086538461538464
+    0.037788461538461535,
+    0.13740384615384615,
+    0.4829807692307692,
+    0.3418269230769231
   ],
-  "bidirectional_tv_distance": 0.048269230769230786,
-  "bidirectional_max_prob_diff": 0.048269230769230786,
-  "pooled_vs_laplace_tv_distance": 0.016703547429527246,
+  "bidirectional_tv_distance": 0.06903846153846153,
+  "bidirectional_max_prob_diff": 0.06903846153846155,
+  "pooled_vs_laplace_tv_distance": 0.04984712987570219,
   "pt_rw_mcmc": {
     "n_branches_total": 4,
     "n_branches_found": 2,
@@ -104,42 +115,53 @@
   "n_rounds": 1600,
   "burn_in_rounds": 300,
   "pt_chmc_from_deployed": {
-    "label": "PT-CHMC (init deployed DD)",
-    "init_branch": "DD",
+    "n_branches_total": 4,
     "n_branches_found": 4,
     "coverage": 1.0,
     "branch_counts": {
-      "0": 616,
-      "1": 1782,
-      "2": 4188,
-      "3": 3814
+      "0": 446,
+      "1": 1448,
+      "2": 5310,
+      "3": 3196
     },
-    "branch_probs": [
-      0.05923076923076923,
-      0.17134615384615384,
-      0.4026923076923077,
-      0.36673076923076925
-    ],
-    "rhat_height": 1.0344784733718113,
-    "round_trips": 335,
-    "swap_rates": [
-      0.518,
-      0.549,
-      0.531,
-      0.519,
-      0.508,
-      0.512,
-      0.513,
-      0.52,
-      0.506
-    ],
+    "wall_time_s": 4383.858590189,
     "max_constraint_residual": 9.999778782798785e-12,
-    "max_tangent_residual": 6.31450447485804e-12,
-    "min_panel_distance": 0.06894719747371844,
+    "max_tangent_residual": 7.172484828288361e-12,
+    "min_panel_distance": 0.0612910718454356,
     "n_self_intersections": 0,
-    "wall_time_s": 142.29277933298727
+    "round_trips": 402,
+    "machine": "Linux x86_64",
+    "rhat_height": 1.041494636532142,
+    "n_states_all_replicas": 128000,
+    "n_hits_all_replicas": 0,
+    "branch_probs": [
+      0.04288461538461538,
+      0.13923076923076924,
+      0.510576923076923,
+      0.3073076923076923
+    ],
+    "branch_prob_std_errors": [
+      0.009705892712108904,
+      0.02281536757240773,
+      0.05214943537055271,
+      0.0414893380676078
+    ],
+    "rhat_branch_max": 1.0753140521207494,
+    "notes": "K=10, beta_min=0.04, 8x1600 rounds, jitter=0.15, swap=[0.6, 0.58, 0.56, 0.55, 0.52, 0.51, 0.52, 0.51, 0.5]; wall time from a machine shared with other jobs, not a benchmark",
+    "second_half_probs": [
+      0.03875,
+      0.14406249999999998,
+      0.47624999999999995,
+      0.3409375
+    ],
+    "second_half_std_errors": [
+      0.014431179043010608,
+      0.023560984225591497,
+      0.061564426184514805,
+      0.05367922562214229
+    ]
   },
-  "pooled_vs_energy_only_tv_distance": 0.21905984106185344,
+  "pooled_vs_energy_only_tv_distance": 0.20002137952339188,
   "lbfgs_global": {
     "n_branches_total": 4,
     "n_branches_found": 4,
@@ -154,7 +176,7 @@
     "max_constraint_residual": 0.1652315629978095,
     "max_tangent_residual": null,
     "min_panel_distance": 0.0015716598429817467,
-    "n_self_intersections": 0,
+    "n_self_intersections": 875,
     "round_trips": null,
     "machine": "Linux x86_64",
     "n_restarts": 2304,

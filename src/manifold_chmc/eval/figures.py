@@ -21,6 +21,7 @@ import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 
+from manifold_chmc.design.inverse import CARDSTOCK_KAPPA
 from manifold_chmc.geometry import (
     BarHingeMesh,
     make_cylindrical_stent,
@@ -104,7 +105,7 @@ def plot_fig1_scaling_and_penalty(
     max_rhat_ch = max(r["rhat"] for r in chmc)
     ax1.annotate(
         f"~{orders} orders of magnitude tighter\n"
-        f"(R-hat ≤ {max_rhat_ch:.3f}, 0 hits @ {dofs_c[-1]} DOFs)",
+        f"(R-hat ≤ {max_rhat_ch:.3f}, no crossed panels)",
         xy=(147, c_chmc[-2]),
         xytext=(38, 1.5e-14),
         fontsize=8.0,
@@ -256,10 +257,13 @@ def plot_fig2_branch_discovery(
     bars = ax2.bar(labels_b, counts, width=0.55, color=bar_colors, edgecolor=C_DARK, lw=0.8)
     ax2.scatter(range(4), laplace, marker="D", s=46, color="white", edgecolor=C_DARK, lw=1.5, zorder=5,
                 label=f"Manifold-Laplace prediction (TV = {pt_s2['tv_vs_laplace']:.3f})")
-    for bar, c, lap in zip(bars, counts, laplace):
+    se = [total * e for e in pt_s2["branch_prob_std_errors"]]
+    ax2.errorbar(range(4), counts, yerr=se, fmt="none", ecolor=C_DARK, elinewidth=1.2, capsize=4, zorder=4,
+                 label="1 standard error (between chains)")
+    for bar, c, lap, e in zip(bars, counts, laplace, se):
         ax2.text(
             bar.get_x() + bar.get_width() / 2,
-            max(c, lap) + 0.035 * max(counts),
+            max(c + e, lap) + 0.035 * max(counts),
             f"{c}\n({100.0 * c / total:.1f}%)",
             ha="center",
             va="bottom",
@@ -270,8 +274,8 @@ def plot_fig2_branch_discovery(
         )
 
     ax2.set_ylabel(f"Cold-Replica Samples (total = {total})")
-    ax2.set_ylim(0, max(counts) * 1.32)
-    ax2.set_title("(B) 2-Story Cold-Replica Occupancy (0 Collisions)")
+    ax2.set_ylim(0, max(counts) * 1.42)
+    ax2.set_title("(B) 2-Story Cold-Replica Occupancy")
     ax2.legend(loc="upper left", frameon=True, framealpha=0.92, fontsize=7.8)
 
     # Panel C: Flat DEO replica-exchange swap-rate ladders for S=1 (K=6) & S=2 (K=8)
@@ -347,14 +351,16 @@ def plot_fig3_inverse_design(
 
     l1, = ax1.plot(steps_fe, p_cols, "o-", color=C_BLUE, lw=2.2, ms=6, label=r"Estimated $P_{\mathrm{col}}(\theta_t)$")
     l2 = ax1.axhline(fe["target_prob_col"], color=C_GREEN, ls="--", lw=1.6, label=f"Target $P^* = {fe['target_prob_col']:.2f}$")
-    l3 = ax1.scatter(
+    l3 = ax1.errorbar(
         [len(fe_metrics)],
         [fe["final_prob_col"]],
-        marker="*",
-        s=150,
+        yerr=[fe["final_prob_col_std_err"]],
+        fmt="*",
+        ms=12,
+        capsize=3,
         color=C_VERMILION,
         zorder=5,
-        label=f"Independent validation ({fe['final_prob_col']:.3f})",
+        label=rf"Independent validation (${fe['final_prob_col']:.3f} \pm {fe['final_prob_col_std_err']:.3f}$)",
     )
     ax1.set_xlabel("Optax Iteration (Thermodynamic Free-Energy Grad)")
     ax1.set_ylabel(r"Collapsed Basin Occupancy $P_{\mathrm{col}}$")
@@ -376,42 +382,31 @@ def plot_fig3_inverse_design(
         fontsize=7.3,
     )
 
-    # Panel B: Kresling IFT zero vs finite thickness clearance trajectory
-    iz = p5["ift_zero_thickness"]
-    it = p5["ift_finite_thickness"]
-    mz = iz["history"]["metrics"]
-    mt = it["history"]["metrics"]
-    sz = np.arange(len(mz))
-    s_t = np.arange(len(mt))
-    dz = [m["min_d_col"] for m in mz]
-    dt = [m["min_d_col"] for m in mt]
-
-    ax2.axhspan(0.0, 0.02, color=C_VERMILION, alpha=0.14, label="Self-intersection / inversion zone")
-    ax2.axhline(it["thickness"], color=C_GREEN, ls="--", lw=1.4, label=rf"IPC threshold $\hat{{d}} = {it['thickness']:.2f}$")
-    ax2.plot(sz, dz, "s-", color=C_VERMILION, lw=2.0, ms=4.5, label=r"Zero-thickness ($\kappa=0$)")
-    ax2.plot(s_t, dt, "o-", color=C_BLUE, lw=2.2, ms=4.5, label=rf"Finite-thickness IPC ($\kappa={int(it['kappa'])}$)")
-
-    min_idx = int(np.argmin(dz))
-    k_same = p5.get("kresling_same_thick_physics_eval")
-    extra_k = ""
-    if k_same:
-        gz = k_same["theta_zero_in_thick_physics"]["energy_gap"]
-        gi = k_same["theta_ipc_in_thick_physics"]["energy_gap"]
-        extra_k = f"\nSame thick sim: $\\Delta U={gz:+.1f}$ vs ${gi:+.2f}$"
-    ax2.annotate(
-        f"Passes through 0 ($d={dz[min_idx]:.4f}$,\ninverts $-180^\\circ \\to +174.5^\\circ$){extra_k}",
-        xy=(min_idx, dz[min_idx]),
-        xytext=(10.2, 0.082),
-        fontsize=7.0,
-        color=C_VERMILION,
-        arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.1},
-        bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.96},
-    )
-    ax2.set_xlabel("IFT Optimization Iteration")
-    ax2.set_ylabel(r"Collapsed Min Panel Clearance $d_{\min}$")
-    ax2.set_ylim(-0.008, 0.215)
-    ax2.set_title("(B) Kresling IFT: Zero vs. Finite Thickness")
-    ax2.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=7.3)
+    # Panel B: Kresling stroke during optimization; crossed states are marked with an x
+    k_same = p5["kresling_same_thick_physics_eval"]
+    for key, color, label, ev_key, xytext in (
+        ("ift_zero_thickness", C_VERMILION, "No contact in the optimizer", "theta_zero_in_thick_physics", (0.45, 0.72)),
+        ("ift_finite_thickness", C_BLUE, "Contact-aware (0.3 mm sheet)", "theta_ipc_in_thick_physics", (0.36, 0.30)),
+    ):
+        ms = p5[key]["history"]["metrics"]
+        strokes = np.array([m["stroke"] for m in ms])
+        crossed = np.array([m["n_crossings"] > 0 for m in ms])
+        ax2.plot(np.arange(len(ms)), strokes, "-", color=color, lw=2.1, label=label)
+        ax2.plot(np.flatnonzero(~crossed), strokes[~crossed], "o", color=color, ms=4.8)
+        ax2.plot(np.flatnonzero(crossed), strokes[crossed], "x", color=color, ms=7.0, mew=1.8,
+                 label="Collapsed panels cross" if crossed.any() else None)
+        ev = k_same[ev_key]
+        ax2.annotate(
+            f"In the 0.3 mm model: stroke {ev['stroke']:.3f},\n$\\Delta U = {ev['energy_gap']:+.2f}$, no crossed panels",
+            xy=(len(ms) - 1, strokes[-1]), xytext=xytext, textcoords="axes fraction", fontsize=7.4, color=color,
+            arrowprops={"arrowstyle": "->", "color": color, "lw": 1.1},
+            bbox={"boxstyle": "round,pad=0.22", "fc": "white", "ec": color, "alpha": 0.96},
+        )
+    ax2.set_xlabel("Optimizer Iteration")
+    ax2.set_ylabel("Axial Stroke")
+    ax2.set_ylim(0.35, 1.20)
+    ax2.set_title("(B) Kresling Design With and Without Contact")
+    ax2.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=7.3)
 
     # Panel C: Cylindrical Stent IFT crimping trajectory (r_max vs min_d)
     sz_st = st["stent_ift_zero"]
@@ -421,37 +416,32 @@ def plot_fig3_inverse_design(
     rf = [st_st["r_max_dep"]] + [m["r_max"] for m in st_st["history"]["metrics"]] + [st_st["r_max_crimped"]]
     df_st = [st_st["min_panel_distance_dep"]] + [m["min_d"] for m in st_st["history"]["metrics"]] + [st_st["min_panel_distance_crimped"]]
 
-    ax3.axhspan(0.0, 0.03, color=C_VERMILION, alpha=0.14)
-    ax3.axhline(st_st["thickness"], color=C_GREEN, ls="--", lw=1.4, label=rf"IPC wall $\hat{{d}} = {st_st['thickness']:.2f}$")
-    ax3.plot(rz, dz_st, "s-", color=C_VERMILION, lw=1.9, ms=4.2, alpha=0.9, label=r"Zero-thickness ($\kappa=0$)")
-    ax3.plot(rf, df_st, "o-", color=C_BLUE, lw=2.3, ms=4.8, label=rf"Finite-thickness IPC ($\kappa={int(st_st['kappa'])}$)")
+    ax3.axhline(st_st["thickness"], color=C_GREEN, ls="--", lw=1.4, label=rf"Sheet thickness $\hat{{d}} = {st_st['thickness']:.4f}$ (0.3 mm)")
+    ax3.plot(rz, dz_st, "s-", color=C_VERMILION, lw=1.9, ms=4.2, alpha=0.9, label="No contact in the optimizer")
+    ax3.plot(rf, df_st, "o-", color=C_BLUE, lw=2.3, ms=4.8, label="Contact-aware (0.3 mm sheet)")
 
     ax3.scatter([rz[0]], [dz_st[0]], color=C_DARK, s=55, zorder=6)
-    ax3.annotate("Deployed\n($\\psi=35^\\circ$)", xy=(rz[0], dz_st[0]), xytext=(1.39, 0.56), fontsize=7.6, color=C_DARK,
+    ax3.annotate("Deployed\n($\\psi=35^\\circ$)", xy=(rz[0], dz_st[0]), xytext=(1.39, 0.44), fontsize=7.6, color=C_DARK,
                  arrowprops={"arrowstyle": "->", "color": C_DARK, "lw": 0.9})
 
-    st_same = st.get("same_thick_physics_eval")
-    extra_s = ""
-    if st_same:
-        az = st_same["theta_zero_in_thick_physics"]["actuation_norm_sq"]
-        ai = st_same["theta_ipc_in_thick_physics"]["actuation_norm_sq"]
-        ez = st_same["theta_zero_in_thick_physics"]["ipc_contact_energy"]
-        ei = st_same["theta_ipc_in_thick_physics"]["ipc_contact_energy"]
-        extra_s = f"\nSame thick sim: {az / ai:.1f}$\\times$ less act.,\n{ez / ei:.1f}$\\times$ less contact E"
+    ev_z = st["same_thick_physics_eval"]["theta_zero_in_thick_physics"]
+    ev_i = st["same_thick_physics_eval"]["theta_ipc_in_thick_physics"]
     ax3.annotate(
-        f"Safe crimp arrest:\nArea $-{st_st['area_compaction_pct']:.1f}\\%$, $d={st_st['min_panel_distance_crimped']:.3f}${extra_s}",
+        f"Contact-aware: area $-{ev_i['area_compaction_pct']:.1f}\\%$,\n"
+        f"$|\\theta|^2={ev_i['actuation_norm_sq']:.2f}$, no crossed panels",
         xy=(rf[-1], df_st[-1]),
-        xytext=(1.04, 0.34),
-        fontsize=7.0,
+        xytext=(1.16, 0.36),
+        fontsize=7.2,
         color=C_BLUE,
         arrowprops={"arrowstyle": "->", "color": C_BLUE, "lw": 1.1},
         bbox={"boxstyle": "round,pad=0.22", "fc": "#EEF6FC", "ec": C_BLUE, "alpha": 0.96},
     )
     ax3.annotate(
-        f"Crushes through axis!\n$d={sz_st['min_panel_distance_crimped']:.4f}$, $\\phi_v=+{sz_st['vert_dihedral_deg_crimped']:.1f}^\\circ$",
+        f"Panels cross on {sz_st['n_path_crossings']} of {sz_st['n_path_states']} path states.\n"
+        f"In the 0.3 mm model: area $-{ev_z['area_compaction_pct']:.1f}\\%$, $|\\theta|^2={ev_z['actuation_norm_sq']:.2f}$",
         xy=(rz[-1], dz_st[-1]),
-        xytext=(0.98, 0.11),
-        fontsize=7.5,
+        xytext=(1.04, 0.17),
+        fontsize=7.2,
         color=C_VERMILION,
         arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.1},
         bbox={"boxstyle": "round,pad=0.22", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.96},
@@ -568,15 +558,15 @@ def plot_fig4_crease_patterns(
     _draw_unfolded_on_ax(
         axes[0, 0],
         kres_base,
-        title="(A) Kresling — Zero-Thickness Baseline (Predicted to Jam)",
-        subtitle=f"d_col={iz['min_panel_distance_col']:.3f} (min={iz['min_panel_distance_during_opt']:.4f}, inverts), stroke={iz['stroke']:.3f}",
+        title="(A) Kresling — Designed Without Panel Contact",
+        subtitle=f"collapsed panels cross in its own model, stroke={iz['stroke']:.3f}",
         q=q_kres_zero,
     )
     _draw_unfolded_on_ax(
         axes[0, 1],
         kres_base,
-        title="(B) Kresling — Finite-Thickness IPC+IFT (Predicted to Snap)",
-        subtitle=f"d_col={it['min_panel_distance_col']:.3f} (safe), stroke={it['stroke']:.3f}, |c|={it['max_constraint_residual']:.1e}",
+        title="(B) Kresling — Designed for 0.3 mm Cardstock",
+        subtitle=f"no crossed panels, stroke={it['stroke']:.3f}, |c|={it['max_constraint_residual']:.1e}",
         q=q_kres_thick,
     )
     _draw_unfolded_on_ax(
@@ -589,8 +579,8 @@ def plot_fig4_crease_patterns(
     _draw_unfolded_on_ax(
         axes[1, 1],
         stent_wb4,
-        title="(D) Waterbomb Cylindrical Stent (60 DOFs, IPC+IFT)",
-        subtitle=f"Area -{st_f['area_compaction_pct']:.1f}%, d={st_f['min_panel_distance_crimped']:.3f}, |c|={st_f['max_constraint_residual']:.1e}",
+        title="(D) Waterbomb Cylindrical Stent (60 DOFs)",
+        subtitle=f"0.3 mm design: outer area -{st_f['area_compaction_pct']:.1f}%, |c|={st_f['max_constraint_residual']:.1e}",
         glue_tab_width=0.25,
     )
 
@@ -661,7 +651,7 @@ def plot_fig5_verlet_and_s3(
         )
 
     ax1.annotate(
-        "4.9× faster at 243 DOFs;\n507 DOFs (149k pairs) still\n1.68× faster than old 243 DOFs!\n(max|c|≤5.2e-10, 0 hits)",
+        "4.9× faster at 243 DOFs;\n507 DOFs (149k pairs) still\n1.68× faster than old 243 DOFs!\n(max|c|≤5.2e-10)",
         xy=(243, 21.18),
         xytext=(288, 76.0),
         fontsize=7.8,
@@ -680,16 +670,24 @@ def plot_fig5_verlet_and_s3(
     s3_rows = s3["branches_s3"]
     s3_map = {r["method"]: r for r in s3_rows}
     pt_s3 = s3_map["PT-CHMC (DEO)"]
+    # Bars: 24 chains. The text box compares methods, so it uses the 8 budget-matched chains.
+    occ = s3["pt_chmc_long_run"]
     branch_names = ["DDD", "DDC", "DCD", "DCC", "CDD", "CDC", "CCD", "CCC"]
-    counts = [pt_s3["branch_counts"][str(i)] for i in range(8)]
+    counts = [occ["branch_counts"][str(i)] for i in range(8)]
     total = sum(counts)
     colors_8 = [C_BLUE, C_SKY, C_GREEN, C_ORANGE, C_PURPLE, C_VERMILION, "#0072B2", "#009E73"]
 
     bars = ax2.bar(branch_names, counts, width=0.62, color=colors_8, edgecolor=C_DARK, lw=0.75)
-    for bar, c in zip(bars, counts):
+    se = [total * e for e in occ["branch_prob_std_errors"]]
+    laplace = [total * p for p in occ["manifold_laplace_probs"]]
+    ax2.errorbar(range(8), counts, yerr=se, fmt="none", ecolor=C_DARK, elinewidth=1.2, capsize=4, zorder=4,
+                 label="1 standard error (between chains)")
+    ax2.scatter(range(8), laplace, marker="D", s=34, color="white", edgecolor=C_DARK, lw=1.3, zorder=5,
+                label=f"Manifold-Laplace prediction (TV = {occ['tv_vs_laplace']:.3f})")
+    for bar, c, lap, e in zip(bars, counts, laplace, se):
         ax2.text(
             bar.get_x() + bar.get_width() / 2,
-            c + 12,
+            max(c + e, lap) + 0.03 * max(counts),
             f"{c}",
             ha="center",
             va="bottom",
@@ -717,9 +715,9 @@ def plot_fig5_verlet_and_s3(
         base_line = f"All {n_base} baselines: ≤1/8 (trapped at DDD)"
 
     ax2.annotate(
-        f"PT-CHMC (DEO, {k_str}): {pt_s3['n_branches_found']}/{pt_s3['n_branches_total']} (100%)\n"
+        f"8 chains of PT-CHMC (DEO, {k_str}): {pt_s3['n_branches_found']}/{pt_s3['n_branches_total']} (100%)\n"
         f"{base_line}\n"
-        f"{pt_s3['round_trips']} round trips · {sw_str} · |c|={pt_s3['max_constraint_residual']:.1e} · {pt_s3['n_self_intersections']} hits",
+        f"{pt_s3['round_trips']} round trips · {sw_str} · |c|={pt_s3['max_constraint_residual']:.1e} · {pt_s3['n_self_intersections']} crossed",
         xy=(0.98, 0.96),
         xycoords="axes fraction",
         ha="right",
@@ -730,8 +728,9 @@ def plot_fig5_verlet_and_s3(
     )
     ax2.set_xlabel("Topological Multi-Stable Branch (3-Story Kresling, 48 DOFs)")
     ax2.set_ylabel(f"Cold-Replica Samples (total = {total})")
-    ax2.set_ylim(0, max(counts) * 1.32)
-    ax2.set_title("(B) 3-Story Kresling 8-Branch Discovery (8/8 vs. Baselines)")
+    ax2.set_ylim(0, max(counts) * 1.6)
+    ax2.set_title("(B) 3-Story Kresling Cold-Replica Occupancy (24 Chains)")
+    ax2.legend(loc="upper left", bbox_to_anchor=(0.0, 0.80), frameon=True, framealpha=0.92, fontsize=7.4)
 
     fig.tight_layout(w_pad=2.0)
     return _save_fig(fig, Path(out_dir) / "fig5_verlet_scaling_and_s3_tower")
@@ -743,7 +742,7 @@ def plot_fig6_extensions(
     verlet_json: str | Path,
     out_dir: str | Path,
 ) -> Tuple[Path, Path]:
-    """Figure 6: (A) Asymmetric entropic stabilization; (B) Quad vs IPC contact; (C) 1,083-DOF RCM-banded RATTLE."""
+    """Figure 6: (A) Asymmetric entropic stabilization; (B) Contact models at 0.3 mm; (C) 1,083-DOF RCM-banded RATTLE."""
     _apply_pub_style()
     asym = json.loads(Path(asym_json).read_text(encoding="utf-8"))
     cb = json.loads(Path(contact_json).read_text(encoding="utf-8"))
@@ -771,7 +770,7 @@ def plot_fig6_extensions(
     )
 
     ax1.annotate(
-        f"Highest energy (U=1.70):\n{cc_boost:.2f}× entropic boost\n(overtakes DD & DC,\nrivals min CD!)",
+        f"Highest energy (U=1.70):\n{cc_boost:.2f}× entropic boost\n(above DD and DC,\nbelow only CD)",
         xy=(3 + w, p_pt[3]),
         xytext=(1.45, 51.0),
         fontsize=7.0,
@@ -786,51 +785,29 @@ def plot_fig6_extensions(
     ax1.set_title("(A) Asymmetric 2-Story Entropic Stabilization")
     ax1.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.9)
 
-    # Panel B: Contact-aware baseline comparison (Quadratic penalty sweep vs C2 IPC) on Kresling
-    k_rows = cb["kresling"]
-    quad_rows = [r for r in k_rows if r["contact_model"] == "quadratic"]
-    ipc_row = next(r for r in k_rows if r["contact_model"] == "ipc" and r["kappa"] > 0)
-
-    kaps = np.array([r["kappa"] for r in quad_rows], dtype=float)
-    strokes = np.array([r["stroke"] for r in quad_rows], dtype=float)
-    d_cols = np.array([r["min_d_col_opt"] for r in quad_rows], dtype=float)
-
-    l1, = ax2.semilogx(kaps, strokes, "s-", color=C_VERMILION, lw=2.0, ms=6.2, label="Quad penalty: Kresling stroke")
-    l2 = ax2.axhline(ipc_row["stroke"], color=C_BLUE, ls="--", lw=1.8, label=f"C² IPC (k=500): stroke={ipc_row['stroke']:.3f}")
-    ax2.set_xlabel(r"Quadratic Contact Penalty Stiffness $\kappa_q$")
-    ax2.set_ylabel("Kresling Axial Stroke (higher is better)", color=C_VERMILION)
-    ax2.tick_params(axis="y", labelcolor=C_VERMILION)
-    ax2.set_ylim(0.40, 0.78)
-    ax2.set_title("(B) Quadratic Contact Penalty vs. C² IPC")
-
-    ax2_r = ax2.twinx()
-    ax2_r.spines["top"].set_visible(False)
-    ax2_r.grid(False)
-    l3, = ax2_r.semilogx(kaps, d_cols, "o:", color=C_GREEN, lw=1.9, ms=5.8, label=r"Quad penalty: clearance $d_{\mathrm{col}}$")
-    l4 = ax2_r.axhline(ipc_row["min_d_col_opt"], color=C_SKY, ls="-.", lw=1.5, label=f"C² IPC: d_col={ipc_row['min_d_col_opt']:.3f}")
-    ax2_r.set_ylabel(r"Collapsed Panel Clearance $d_{\mathrm{col}}$", color=C_GREEN)
-    ax2_r.tick_params(axis="y", labelcolor=C_GREEN)
-    ax2_r.set_ylim(0.0, 0.21)
-
-    ax2.annotate(
-        "Soft k=50 crushes\n(d=0.026, ΔU=+12.8!)",
-        xy=(50.0, strokes[0]),
-        xytext=(140.0, 0.67),
-        fontsize=7.0,
-        color=C_VERMILION,
-        arrowprops={"arrowstyle": "->", "color": C_VERMILION, "lw": 1.0},
-        bbox={"boxstyle": "round,pad=0.20", "fc": "#FFF3EE", "ec": C_VERMILION, "alpha": 0.95},
-    )
-    ax2.annotate(
-        "Stiff k≥5e3 over-clamps\n(-11.6% stroke loss)",
-        xy=(50000.0, strokes[-1]),
-        xytext=(1400.0, 0.42),
-        fontsize=7.0,
-        color=C_DARK,
-        arrowprops={"arrowstyle": "->", "color": C_DARK, "lw": 1.0},
-        bbox={"boxstyle": "round,pad=0.20", "fc": "#FFF7EC", "ec": C_ORANGE, "alpha": 0.95},
-    )
-    ax2.legend(handles=[l1, l2, l3, l4], loc="upper right", frameon=True, framealpha=0.94, fontsize=6.6)
+    # Panel B: every contact model tried on the Kresling, scored in the common 0.3 mm model
+    k_rows = [r for r in cb["kresling"] if r.get("contact_model")]
+    labels = []
+    for r in k_rows:
+        k_rel = r["kappa"] / CARDSTOCK_KAPPA
+        labels.append("none" if r["kappa"] == 0 else f"{'quad' if r['contact_model'] == 'quadratic' else 'IPC'}\n{k_rel:.3g}$\\kappa_0$")
+    xb = np.arange(len(k_rows))
+    own = np.array([r["stroke"] for r in k_rows])
+    common = np.array([r["same_thick_eval"]["stroke"] for r in k_rows])
+    gaps = [r["same_thick_eval"]["energy_gap"] for r in k_rows]
+    cols = [C_GRAY if r["kappa"] == 0 else C_VERMILION if r["contact_model"] == "quadratic" else C_BLUE for r in k_rows]
+    ax2.bar(xb - 0.19, own, width=0.38, color=cols, alpha=0.40, edgecolor=C_DARK, lw=0.7, label="Stroke in its own model")
+    ax2.bar(xb + 0.19, common, width=0.38, color=cols, edgecolor=C_DARK, lw=0.7, label="Stroke in the common 0.3 mm model")
+    for x_i, r, o, c, g in zip(xb, k_rows, own, common, gaps):
+        note = f"$\\Delta U$={g:+.2f}" + (f"\n{r['n_panel_crossings_opt']} crossed" if r["n_panel_crossings_opt"] else "")
+        ax2.text(x_i, max(o, c) + 0.012, note, ha="center", va="bottom", fontsize=6.6, color=C_DARK)
+    ax2.set_xticks(xb)
+    ax2.set_xticklabels(labels, fontsize=7.6)
+    ax2.set_xlabel(r"Contact model used in the optimizer ($\kappa_0 = 2.3\times 10^5$)")
+    ax2.set_ylabel("Kresling Axial Stroke")
+    ax2.set_ylim(0.40, 1.08)
+    ax2.set_title("(B) Contact Models for the 0.3 mm Kresling")
+    ax2.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.8)
 
     # Panel C: Sparse-Assembled vs RCM-Banded Cholesky RATTLE scaling past 1,000 DOFs
     sp_rows = vj.get("sparse_1000dof_scaling", [])
@@ -865,10 +842,10 @@ def plot_fig6_extensions(
         top_s = s_cho[-1]
         speedup = top_s["wall_time_incl_jit_s"] / top_b["wall_time_incl_jit_s"]
         ax3.annotate(
-            f"O(M b²) beats O(M³) past M≈800!\n"
+            f"Banded faster at 806 and 1,014 constraints\n"
             f"{top_b['n_dofs']} DOFs ({top_b['n_constraints']} constr,\n"
             f"{(top_b['total_vf_pairs']+top_b['total_ee_pairs'])//1000}k pairs): {speedup:.2f}× faster,\n"
-            f"|c|={top_b['max_constraint_residual']:.1e}, 0 hits",
+            f"|c|={top_b['max_constraint_residual']:.1e}",
             xy=(top_b["n_dofs"], top_b["wall_time_incl_jit_s"]),
             xytext=(480, 148),
             fontsize=7.0,
@@ -955,7 +932,7 @@ def plot_fig7_advanced_physics(
     ax2.annotate(
         f"Self-deploy +{niti['area_expansion_pct']:.1f}% area\n"
         f"IFT err = {niti['ift_vs_fd_max_err']:.1e}\n"
-        f"d_min ≥ {niti['min_d_sweep']:.3f} (0 hits)",
+        f"d_min ≥ {niti['min_d_sweep']:.3f}",
         xy=(37.0, r_max[-1]),
         xytext=(21.0, 0.68),
         fontsize=7.0,
@@ -989,12 +966,12 @@ def plot_fig7_advanced_physics(
     bar_cd = s2.get("barrier_dd_to_cd")
     bar_dc = s2.get("barrier_dd_to_dc")
     bar_line = (
-        f"\nKinetics aligned: ΔU_b(CD)={bar_cd:.1f} < ΔU_b(DC)={bar_dc:.1f}"
+        f"\nPath barriers (upper bounds): ΔU_b(CD)={bar_cd:.1f} < ΔU_b(DC)={bar_dc:.1f}"
         if (bar_cd is not None and bar_dc is not None)
         else ""
     )
     ax3.annotate(
-        f"Wrong-order DC suppressed\nby ΔU = +{s2['selectivity_gap_dc_minus_cd']:.2f} ∀ F ≥ 0"
+        f"Wrong-order DC higher\nby ΔU = +{s2['selectivity_gap_dc_minus_cd']:.2f} ∀ F ≥ 0"
         f"{bar_line}\n(IFT err = {s2['ift_vs_fd_max_err']:.1e})",
         xy=(1.5, (u_opt[1] - u_opt[0]) + 1.5 * (h_opt[1] - h_opt[0])),
         xytext=(0.12, -1.12),

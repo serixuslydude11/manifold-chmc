@@ -1,7 +1,7 @@
 """Kill-Test Spike Verification for manifold-chmc.
 
 Verifies:
-1. Analytical JAX gradients match finite differences on N5B8 elastic + IPC contact energies.
+1. Analytical JAX gradients match finite differences on N4B5 elastic + IPC contact energies.
 2. Exact rigid-foldability of the Miura-ori unit cell across fold angles.
 3. Symplectic RATTLE time-reversibility (< 1e-5), manifold preservation (< 1e-6),
    and tangent orthogonality (< 1e-6) on a nonlinear bar-constrained Miura-ori manifold.

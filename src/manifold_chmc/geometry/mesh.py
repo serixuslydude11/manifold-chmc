@@ -1,4 +1,4 @@
-"""Parametric N5B8 bar-and-hinge mesh generators for origami & metamaterials."""
+"""Parametric N4B5 bar-and-hinge mesh generators for origami & metamaterials."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ Edge = Tuple[int, int]
 
 @dataclass(frozen=True)
 class BarHingeMesh:
-    """Triangulated N5B8 bar-and-hinge mesh representation.
+    """Triangulated N4B5 bar-and-hinge mesh representation.
 
     Attributes:
         vertices: Initial 3D vertex positions, shape (N, 3).

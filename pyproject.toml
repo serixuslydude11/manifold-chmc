@@ -12,12 +12,12 @@ dependencies = [
     "jax>=0.4.28",
     "numpy>=1.26",
     "scipy>=1.11",
+    "optax>=0.2.2",
     "pytest>=8.0",
 ]
 
 [project.optional-dependencies]
 full = [
-    "optax>=0.2.2",
     "plotly>=5.20",
     "trimesh>=4.3",
     "matplotlib>=3.8",

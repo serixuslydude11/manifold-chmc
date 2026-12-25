@@ -3,7 +3,7 @@
 Produces:
   1. ``exports/presentation_deck.html`` — Self-contained 16-slide (13 main + 3 Q&A) interactive
      HTML5 presentation deck with embedded Figures 1-7 and clean PDF print styles.
-  2. ``exports/poster_48x36.{pdf,png,svg}`` — Tri-fold 48" x 36" ISEF scientific poster board.
+  2. ``exports/poster_48x36.{pdf,png,svg}`` — Tri-fold 48" x 36" ISEF poster board (only with ``--poster``).
   3. ``exports/paper_overleaf.zip`` — One-click Overleaf upload bundle (paper.tex + figures/).
   4. ``exports/paper_preview.html`` — Standalone styled academic HTML preview of docs/paper.md.
   5. Formatted vector PDFs for every readable Markdown document + presentation deck via headless Chrome + KaTeX.
@@ -94,7 +94,7 @@ def build_presentation_deck_html(
     author: str | None = AUTHOR,
     affiliation: str | None = AFFILIATION,
 ) -> Path:
-    """Build a self-contained 15-slide interactive HTML5 presentation deck (offline + print-to-PDF)."""
+    """Build a self-contained 16-slide interactive HTML5 presentation deck (offline + print-to-PDF)."""
     root = Path(repo_root)
     m = _load_metrics(root)
     figs_dir = root / "exports/figures"
@@ -140,11 +140,16 @@ def build_presentation_deck_html(
     top_wall = top_sp["wall_time_incl_jit_s"]
     top_prune = top_sp["pair_reduction_factor"]
 
-    k_same = m["p5"]["kresling_same_thick_physics_eval"]
-    s_same = m["st"]["same_thick_physics_eval"]
-    k_bal_ratio = abs(k_same["theta_zero_in_thick_physics"]["energy_gap"] / k_same["theta_ipc_in_thick_physics"]["energy_gap"])
-    s_act_ratio = s_same["theta_zero_in_thick_physics"]["actuation_norm_sq"] / s_same["theta_ipc_in_thick_physics"]["actuation_norm_sq"]
-    s_ipc_ratio = s_same["theta_zero_in_thick_physics"]["ipc_contact_energy"] / s_same["theta_ipc_in_thick_physics"]["ipc_contact_energy"]
+    fe = m["p5"]["free_energy_design"]
+    kz, ki = (m["p5"]["kresling_same_thick_physics_eval"][k] for k in ("theta_zero_in_thick_physics", "theta_ipc_in_thick_physics"))
+    snap_z, snap_i = (m["p5"]["kresling_snap_paths"][k] for k in ("theta_zero_in_thick_physics", "theta_ipc_in_thick_physics"))
+    sz, si = (m["st"]["same_thick_physics_eval"][k] for k in ("theta_zero_in_thick_physics", "theta_ipc_in_thick_physics"))
+    st_zero = m["st"]["stent_ift_zero"]
+    k_quad = [r for r in m["cb"]["kresling"] if r.get("contact_model") == "quadratic"]
+    k_ipc = m["cb"]["kresling"][-1]
+    quad_loss = [r["same_thick_eval"]["true_objective_loss"] for r in k_quad]
+    pt_ipc = m["cb"]["pt_chmc_sampling"][-1]
+    pt_quad = [r for r in m["cb"]["pt_chmc_sampling"] if r["contact_model"] == "quadratic"]
 
     asym = m["asym"]
     asym_pool = [round(100 * p, 1) for p in asym["pooled_pt_chmc_probs"]]
@@ -156,13 +161,13 @@ def build_presentation_deck_html(
         <section class="slide title-slide active">
           <div class="pill">PURE-JAX (FLOAT64) · $0 BUDGET · ZERO EXTERNAL DATASETS</div>
           <h1>Differentiable Inverse Design of Finite-Thickness Multi-Stable Mechanical Metamaterials via Symplectic <code>RATTLE-CHMC</code></h1>
-          <p class="subtitle">Curved Holonomic Constraint Manifolds · Smooth C² Panel Contact · Non-Reversible Parallel Tempering · Accept/Reject-Free Inverse Design</p>
+          <p class="subtitle">Curved Holonomic Constraint Manifolds · Smooth Panel Contact · Non-Reversible Parallel Tempering · Accept/Reject-Free Inverse Design</p>
           {author_line}
           <div class="badge-grid">
             <div class="badge"><div class="val">R&#770; ≤ {max_rhat:.3f}</div><div class="lbl">Converged 12→243 DOFs<br>{min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× faster ESJD/s</div></div>
-            <div class="badge"><div class="val">{top_dofs:,} DOFs</div><div class="lbl">Speed Test, RCM-Banded Verlet<br>{top_pairs//1000:,}k pairs · 0 collisions</div></div>
+            <div class="badge"><div class="val">{top_dofs:,} DOFs</div><div class="lbl">Speed Test, RCM-Banded Verlet<br>{top_pairs//1000:,}k contact pairs</div></div>
             <div class="badge"><div class="val">8/8 (100%)</div><div class="lbl">3-Story Kresling Snapping<br>vs. {tw['rw_s3']} PT-RW &amp; {tw['lb_s3']} L-BFGS-B</div></div>
-            <div class="badge"><div class="val">{s_act_ratio:.2f}× Less Act.</div><div class="lbl">60-DOF Stent IPC+IFT<br>IFT err = 2.04×10⁻¹⁰</div></div>
+            <div class="badge"><div class="val">0.3 mm</div><div class="lbl">Kresling and Stent Designs for Cardstock<br>IFT err = 2.04×10⁻¹⁰</div></div>
           </div>
           <div class="footer-hint">Use ← / → arrow keys or buttons below to navigate · Press P for Print / PDF view</div>
         </section>""",
@@ -177,9 +182,9 @@ def build_presentation_deck_html(
               <p>Ambient penalty RW-MCMC either violates bar lengths by <b>3.8–4.3%</b> or collapses step size as <b>O(k<sub>pen</sub><sup>−1/2</sup>)</b>—freezing exploration by <b>{pen_spread:,.0f}×</b> at k=10¹⁰.</p>
             </div>
             <div class="card accent-orange">
-              <h3>Failure 2: Zero-Thickness Inversion</h3>
-              <p>Zero-thickness kinematic models let panels pass through each other (creases inverting past −180° to +174.5° / +151.9°).</p>
-              <p>Evaluated in real thick-panel physics, zero-thickness optima destroy Kresling bistability (<b>ΔU = +64.6</b>) and waste <b>{s_act_ratio:.2f}×</b> stent actuation effort.</p>
+              <h3>Failure 2: Crossed Panels</h3>
+              <p>Zero-thickness kinematic models let panels pass through each other, so the best design can be one that no real sheet can fold.</p>
+              <p>In a model of 0.3 mm cardstock, the Kresling designed without contact has a collapsed state <b>{kz["energy_gap"]:.0f}</b> energy units above the deployed one.</p>
             </div>
             <div class="card accent-blue">
               <h3>Failure 3: Trapped Basins &amp; Broken Grads</h3>
@@ -187,7 +192,7 @@ def build_presentation_deck_html(
               <p>Naive backpropagation through discrete Metropolis–Hastings accept/reject steps yields biased or zero gradients.</p>
             </div>
           </div>
-          <div class="callout"><b>Core Breakthrough:</b> Unify exact C² finite-thickness contact, symplectic cotangent-bundle sampling (<code>RATTLE-CHMC</code> + <code>PT-CHMC</code>), and accept/reject-free inverse design in one pure-JAX <code>float64</code> engine.</div>
+          <div class="callout"><b>Approach:</b> Combine finite-thickness contact with a crossing guard, symplectic cotangent-bundle sampling (<code>RATTLE-CHMC</code> + <code>PT-CHMC</code>), and accept/reject-free inverse design in one pure-JAX <code>float64</code> engine.</div>
         </section>""",
         # Slide 3: Physics
         """
@@ -195,7 +200,7 @@ def build_presentation_deck_html(
           <h2>2. Differentiable Finite-Thickness Origami Mechanics</h2>
           <div class="two-col">
             <div class="card">
-              <h3>NaN-Safe N5B8 Bar–Hinge Elasticity</h3>
+              <h3>NaN-Safe N4B5 Bar–Hinge Elasticity</h3>
               <div class="eq">U<sub>el</sub>(q) = ½ Σ k<sub>e</sub>(√(‖q<sub>v</sub>−q<sub>u</sub>‖² + 10⁻¹⁸) − L<sub>e</sub>⁰)² + ½ Σ k<sub>h</sub> wrap(φ<sub>h</sub>(q) − φ<sub>h</sub>⁰)²</div>
               <ul>
                 <li>Branch-cut-free wrapped dihedral angle via <code>atan2(sin δ, cos δ)</code>.</li>
@@ -204,11 +209,12 @@ def build_presentation_deck_html(
               </ul>
             </div>
             <div class="card">
-              <h3>Smooth C² VF/EE IPC Contact Barrier</h3>
+              <h3>Smooth VF/EE IPC Contact Barrier</h3>
               <div class="eq">b(d; d&#770;, κ) = −κ (d − d&#770;)² ln(d / d&#770;) &nbsp; (0 &lt; d &lt; d&#770;)</div>
               <ul>
                 <li>Exact 7-region point–triangle (VF) &amp; 9-region segment–segment (EE) distances: match exact QP to <b>9.02×10⁻¹³</b> (VF) &amp; <b>2.67×10⁻¹⁵</b> (EE).</li>
                 <li>C¹ cross-product edge–edge mollifier removes parallel-edge kinks.</li>
+                <li>Finite steps can jump over the barrier, so states with crossed panels get infinite energy and are rejected.</li>
                 <li>Passes <code>jax.test_util.check_grads</code> (<code>float64</code>, rtol=10⁻⁵) across active meshes up to 96 DOFs.</li>
               </ul>
             </div>
@@ -259,13 +265,13 @@ def build_presentation_deck_html(
           <img class="fig-img" src="{f5}" alt="Figure 5: Verlet scaling and 3-story tower"/>
           <div class="takeaway-row">
             <span><b>Triangle-inequality exact Verlet replay:</b> 4.9× faster at 243 DOFs · 507 DOFs in 61.5s · long runs converge at 363/507/1,083 DOFs (R&#770; = {conv[363]:.3f}/{conv[507]:.3f}/{conv[1083]:.3f})</span>
-            <span><b>3-Story Kresling (8 branches):</b> PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, 0 hits) vs. {tw['rw_s3']} PT-RW &amp; {tw['lb_s3']} L-BFGS-B at matched run time (R={tw['lb_r_s3']})</span>
+            <span><b>3-Story Kresling (8 branches):</b> PT-CHMC visits 8/8 ({pt_s3['round_trips']} RT, no crossed panels) vs. {tw['rw_s3']} PT-RW &amp; {tw['lb_s3']} L-BFGS-B at matched run time (R={tw['lb_r_s3']}) · occupancy from 24 chains: TV={m['s3']['pt_chmc_long_run']['tv_vs_laplace']:.3f} to Laplace</span>
           </div>
         </section>""",
         # Slide 7: Figure 2
         f"""
         <section class="slide">
-          <h2>6. Non-Strawman 9-Method Multi-Stable Branch Discovery</h2>
+          <h2>6. Multi-Stable Branch Discovery With 9 Methods</h2>
           <img class="fig-img" src="{f2}" alt="Figure 2: Branch discovery"/>
           <div class="takeaway-row">
             <span><b>PT-CHMC (DEO):</b> {tw['pt_cov']} ({tw['pt_rt']} RT, |c|=1.0×10⁻¹¹); 2-story occupancy matches Laplace to TV={tw['s2_tv']}</span>
@@ -274,7 +280,7 @@ def build_presentation_deck_html(
           </div>
         </section>""",
         # Slide 8: Inverse Design Math
-        """
+        f"""
         <section class="slide">
           <h2>7. Accept/Reject-Free Differentiable Inverse Design</h2>
           <div class="two-col">
@@ -285,7 +291,7 @@ def build_presentation_deck_html(
               <ul>
                 <li><b>Zero differentiation</b> through any MCMC accept/reject step.</li>
                 <li>Balanced split-basin initialization prevents warm-start hysteresis.</li>
-                <li>Independent validation (100% deployed start): <b>P<sub>col</sub>: 0.618 → 0.852</b> (target 0.80, 0 collisions).</li>
+                <li>Separate validation run (100% deployed start): <b>P<sub>col</sub>: {fe["init_prob_col"]:.3f} → {fe["final_prob_col"]:.3f} ± {fe["final_prob_col_std_err"]:.3f}</b> (target 0.80).</li>
               </ul>
             </div>
             <div class="card accent-green">
@@ -303,11 +309,12 @@ def build_presentation_deck_html(
         # Slide 9: Figure 3
         f"""
         <section class="slide">
-          <h2>8. Free-Energy Programming &amp; Non-Tautological Thick-Physics Evaluation</h2>
+          <h2>8. Free-Energy Programming &amp; Designs for 0.3 mm Cardstock</h2>
           <img class="fig-img" src="{f3}" alt="Figure 3: Inverse design"/>
           <div class="takeaway-row">
-            <span><b>Same-thick-physics Kresling (κ=500 for both):</b> θ<sub>zero</sub> gives ΔU=+64.6 (loss +2,088) vs. θ<sub>IPC</sub> ΔU=−0.11 ({k_bal_ratio:.0f}× tighter)</span>
-            <span><b>Same-thick-physics 60-DOF Stent:</b> θ<sub>zero</sub> wastes {s_act_ratio:.2f}× actuation &amp; {s_ipc_ratio:.2f}× contact stress at same crimped radius</span>
+            <span><b>Kresling, both scored in the 0.3 mm model:</b> designed without contact ΔU={kz["energy_gap"]:+.1f}, stroke {kz["stroke"]:.3f}; designed with contact ΔU={ki["energy_gap"]:+.2f}, stroke {ki["stroke"]:.3f}. All four states are stable.</span>
+            <span><b>60-DOF stent, same model:</b> without contact {sz["area_compaction_pct"]:.1f}% smaller outer area with |θ|²={sz["actuation_norm_sq"]:.1f}; with contact {si["area_compaction_pct"]:.1f}% with |θ|²={si["actuation_norm_sq"]:.1f}</span>
+            <span><b>Limit:</b> to snap, the diagonals must stretch {100 * snap_z["max_diagonal_stretch"]:.0f}% and {100 * snap_i["max_diagonal_stretch"]:.0f}%, more than cardstock usually gives.</span>
           </div>
         </section>""",
         # Slide 10: Figure 6 (New Scientific Extensions!)
@@ -316,20 +323,20 @@ def build_presentation_deck_html(
           <h2>9. Extensions: Entropic Stabilization, Contact Baselines &amp; {top_dofs:,}-DOF Speed Test</h2>
           <img class="fig-img" src="{f6}" alt="Figure 6: Scientific extensions"/>
           <div class="takeaway-row">
-            <span><b>Asymmetric 2-story Kresling:</b> PT-CHMC ({asym_pool}%) matches Laplace ({asym_lap}%, TV={asym['pooled_vs_laplace_tv_distance']:.3f}, R&#770;≤{max(asym['pt_chmc_from_deployed']['rhat_height'], asym['pt_chmc_from_highest']['rhat_height']):.3f})</span>
-            <span><b>Quad vs. C² IPC:</b> IPC beats quadratic penalty sweep on Kresling stroke &amp; 26× safer hot PT-CHMC clearance</span>
-            <span><b>RCM-Banded O(M b²) RATTLE:</b> beats dense O(M³) past M≈800 → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune, 120-step speed test); long run converges (R&#770; = {conv[1083]:.3f})</span>
+            <span><b>Asymmetric 2-story Kresling:</b> PT-CHMC ({asym_pool}%) is close to Laplace ({asym_lap}%, TV={asym['pooled_vs_laplace_tv_distance']:.3f}, R&#770;≤{max(asym['pt_chmc_from_deployed']['rhat_height'], asym['pt_chmc_from_highest']['rhat_height']):.3f})</span>
+            <span><b>Quadratic penalty vs. IPC (0.3 mm Kresling, same scoring model):</b> loss {min(quad_loss):.3f} to {max(quad_loss):.3f} for 4 stiffnesses vs. {k_ipc["same_thick_eval"]["true_objective_loss"]:.3f}</span>
+            <span><b>RCM-Banded O(M b²) RATTLE:</b> faster than dense O(M³) at 806 and 1,014 constraints → <b>{top_dofs:,} DOFs ({top_pairs//1000:,}k pairs)</b> in {top_wall:.0f}s ({top_prune:.0f}× prune, 120-step speed test); long run converges (R&#770; = {conv[1083]:.3f})</span>
           </div>
         </section>""",
         # Slide 11: Figure 7 (Advanced Physics & Programmable Logic)
         (f"""
         <section class="slide">
-          <h2>10. Advanced Physics: IPC Dry Friction, 60-DOF NiTi Stent &amp; S=2 Logic</h2>
+          <h2>10. Extensions With Thick Panels: Dry Friction, Thermal Stent &amp; S=2 Logic</h2>
           <img class="fig-img" src="{f7}" alt="Figure 7: Advanced physics and programmable logic"/>
           <div class="takeaway-row">
             <span><b>IPC Dry Friction (μ=0.35):</b> W<sub>diss</sub>={adv['friction_hysteresis']['mu_035']['dissipated_energy']:.1f} (μ=0: 0.00), |c|=2.0×10⁻¹⁵</span>
-            <span><b>NiTi Thermal Stent (20→37°C):</b> +{adv['niti_thermal_stent']['area_expansion_pct']:.1f}% area, d<sub>min</sub>={adv['niti_thermal_stent']['min_d_sweep']:.3f} (IFT err {adv['niti_thermal_stent']['ift_vs_fd_max_err']:.1e})</span>
-            <span><b>S=2 Sequential Logic:</b> DD→CD (F<sub>c1</sub>={adv['s2_sequential_logic']['f_crit_dd_to_cd']:.2f}) → CC (F<sub>c2</sub>={adv['s2_sequential_logic']['f_crit_cd_to_cc']:.2f}), DC suppressed +{adv['s2_sequential_logic']['selectivity_gap_dc_minus_cd']:.2f} · barriers {adv['s2_sequential_logic']['barrier_dd_to_cd']:.1f} &lt; {adv['s2_sequential_logic']['barrier_dd_to_dc']:.1f}</span>
+            <span><b>Thermal Stent, simplified NiTi law (20→37°C):</b> +{adv['niti_thermal_stent']['area_expansion_pct']:.1f}% outer cross-section, d<sub>min</sub>={adv['niti_thermal_stent']['min_d_sweep']:.3f} (IFT err {adv['niti_thermal_stent']['ift_vs_fd_max_err']:.1e})</span>
+            <span><b>S=2 Sequential Logic:</b> DD→CD (F<sub>c1</sub>={adv['s2_sequential_logic']['f_crit_dd_to_cd']:.2f}) → CC (F<sub>c2</sub>={adv['s2_sequential_logic']['f_crit_cd_to_cc']:.2f}), DC higher by {adv['s2_sequential_logic']['selectivity_gap_dc_minus_cd']:.2f} · barriers (upper bounds) {adv['s2_sequential_logic']['barrier_dd_to_cd']:.1f} &lt; {adv['s2_sequential_logic']['barrier_dd_to_dc']:.1f}</span>
           </div>
         </section>""" if (f7 and adv) else ""),
         # Slide 12: Figure 4 + Live Links
@@ -338,8 +345,8 @@ def build_presentation_deck_html(
           <h2>11. Sub-$1 Cardstock Print Pack &amp; Interactive 3D Models</h2>
           <img class="fig-img" src="{f4}" alt="Figure 4: Isometric crease patterns"/>
           <div class="takeaway-row">
-            <span><b>Exact isometric unfolding:</b> err ≤ 1.3×10⁻¹⁵ · 9 watertight <code>.stl</code> meshes · 7-page 1:1 calibrated <code>cardstock_print_pack.pdf</code></span>
-            <span><b>Status:</b> Physical fold test scripted (blind A/B protocol), not yet performed.</span>
+            <span><b>Exact isometric unfolding:</b> err ≤ 1.3×10⁻¹⁵ · 9 watertight <code>.stl</code> meshes · 8-page 1:1 calibrated <code>cardstock_print_pack.pdf</code></span>
+            <span><b>Status:</b> Physical fold test scripted (blind A/B protocol), not yet performed. Either cell may crumple before it snaps.</span>
             <span><a class="demo-btn" href="kresling_pt_snapping.html" target="_blank">▶ 3D Kresling PT</a> <a class="demo-btn" href="stent_ift_deployment.html" target="_blank">▶ 3D Stent Crimp</a> <a class="demo-btn" href="niti_thermal_stent_deployment.html" target="_blank">▶ 3D NiTi (20→37°C)</a></span>
           </div>
         </section>""",
@@ -359,7 +366,8 @@ def build_presentation_deck_html(
             <div class="card accent-orange">
               <h3>Honest Limitations &amp; Roadmap</h3>
               <ul>
-                <li><b>Physical tabletop test:</b> Ready-to-print 1:1 calibrated PDF &amp; blind checklist prepared; measurements pending build.</li>
+                <li><b>Physical tabletop test:</b> Ready-to-print 1:1 calibrated PDF &amp; blind checklist prepared; not yet performed.</li>
+                <li><b>Panel stretch:</b> model panels stretch without limit. Both Kresling designs need {100 * snap_i["max_diagonal_stretch"]:.0f}–{100 * snap_z["max_diagonal_stretch"]:.0f}% to snap, so a design with a stretch limit is the next step.</li>
                 <li><b>Further mechanics:</b> Cyclic crease visco-plastic fatigue &amp; multi-ring flared stents.</li>
                 <li><b>Large sheets:</b> converged at 1,083 DOFs; 867 DOFs is a speed test only, and larger sheets are untested. Next: multigrid/domain-decomposition Gram solvers for 5,000+ DOF shells.</li>
               </ul>
@@ -387,17 +395,18 @@ def build_presentation_deck_html(
           <h2>Q: Were Your Baselines Set Up to Lose—and What About Other Contact Models?</h2>
           <div class="two-col">
             <div class="card">
-              <h3>Non-Strawman Branch Baselines</h3>
+              <h3>Branch Baselines</h3>
               <ul>
                 <li><b>PT-RW-MCMC (DEO):</b> given the same β ladder and matched run time, it reaches {tw['rw_cov']} with {tw['rw_rt']} round trips (worst bar violations {tw['rw_viol']}).</li>
                 <li><b>Global L-BFGS-B (σ=0.8, R={tw['lb_r']} restarts):</b> finds {tw['lb_cov']} of the branches and {asym_lb['n_branches_found']}/4 on the asymmetric tower. {tw['lb_fail']} of restarts fail, and it gives no equilibrium occupancies.</li>
               </ul>
             </div>
             <div class="card">
-              <h3>Quadratic Contact Penalty vs. C² IPC</h3>
+              <h3>Quadratic Contact Penalty vs. IPC</h3>
               <ul>
-                <li><b>Same-thick-physics test:</b> eliminates zero-thickness tautology by simulating both θ<sub>zero</sub> &amp; θ<sub>IPC</sub> in identical κ=500 physics.</li>
-                <li><b>Quadratic penalty sweep (k=50..5e4):</b> matches IPC on gentle stent crimping, but on Kresling either crushes (k=50, d=0.026) or loses 11.6% stroke (k≥5e3), and in hot PT-CHMC crushes to d=0.00073 vs. IPC's 0.0191.</li>
+                <li><b>Design (0.3 mm Kresling, one scoring model):</b> quadratic penalties reach a loss of {min(quad_loss):.3f} to {max(quad_loss):.3f} for 4 stiffnesses, the IPC barrier {k_ipc["same_thick_eval"]["true_objective_loss"]:.3f}.</li>
+                <li><b>Sampling (1-story tower, {pt_ipc["n_states_all_replicas"]:,} states on all replicas):</b> quadratic penalties with k={", ".join(f"{r['kappa']:,.0f}" for r in pt_quad)} leave {" / ".join(str(r["hits_all_replicas"]) for r in pt_quad)} touching or crossed states; IPC with the guard leaves {pt_ipc["hits_all_replicas"]}.</li>
+                <li>A stiff enough quadratic penalty also works. The barrier has no force at the sheet thickness and grows without bound at contact, and the guard rules out crossed panels at any stiffness.</li>
               </ul>
             </div>
           </div>
@@ -410,7 +419,7 @@ def build_presentation_deck_html(
           <div class="card">
             <ul>
               <li><b>Exact Verlet Broad-Phase Replay:</b> By the triangle inequality, if the spatial-hash list includes every pair within cutoff <code>d&#770; + skin</code> around the chunk bounding envelope and every intermediate leapfrog &amp; reversed-trajectory vertex excursion satisfies <code>2 Δ<sub>max</sub> &lt; skin</code>, every excluded pair has distance strictly <code>&gt; d&#770;</code> (exact zero IPC energy &amp; gradient). Any excursion trigger widens <code>skin</code> and deterministically replays the chunk with the identical PRNG key.</li>
-              <li><b>Exact Analytical Sparse Gram + RCM-Banded Cholesky:</b> Replaces O(M) reverse-mode <code>jacrev</code> and O(M²D) <code>J Jᵀ</code> with O(M) bar-gauge assembly (matches dense <code>G</code> to <b>8.88×10⁻¹⁶</b>) and Reverse Cuthill–McKee O(M b²) banded Cholesky (matches dense solve to <b>1.56×10⁻¹²</b>), overtaking dense O(M³) Cholesky past M ≈ 800 and scaling cleanly to <b>{top_dofs:,} DOFs ({top_constr} constraints, {top_pairs//1000:,}k pairs)</b> with zero collisions.</li>
+              <li><b>Exact Analytical Sparse Gram + RCM-Banded Cholesky:</b> Replaces O(M) reverse-mode <code>jacrev</code> and O(M²D) <code>J Jᵀ</code> with O(M) bar-gauge assembly (matches dense <code>G</code> to <b>8.88×10⁻¹⁶</b>) and Reverse Cuthill–McKee O(M b²) banded Cholesky (matches dense solve to <b>1.56×10⁻¹²</b>), slower than dense O(M³) Cholesky at 462 constraints, faster at 806, and timed up to <b>{top_dofs:,} DOFs ({top_constr} constraints, {top_pairs//1000:,}k pairs)</b>.</li>
             </ul>
           </div>
         </section>""",
@@ -458,7 +467,7 @@ def build_presentation_deck_html(
   .card.accent-red {{ border-top-color: var(--red); }}
   .eq {{ background: #ffffff; border: 1px solid #d7e2f0; border-radius: 7px; padding: 9px 12px; font-family: "Cambria Math", Georgia, serif; font-size: 0.98rem; text-align: center; margin: 8px 0 12px; color: var(--navy); }}
   .callout {{ background: #eef6fc; border-left: 4px solid var(--blue); padding: 11px 16px; border-radius: 6px; font-size: 0.92rem; margin-top: 12px; }}
-  .fig-img {{ width: 100%; max-height: 525px; object-fit: contain; margin: auto 0; border-radius: 6px; }}
+  .fig-img {{ width: 100%; min-height: 0; max-height: 525px; object-fit: contain; margin: auto 0; border-radius: 6px; }}
   .takeaway-row {{ display: flex; flex-wrap: wrap; gap: 10px 18px; background: #f3f7fb; border: 1px solid #d9e5f2; border-radius: 8px; padding: 9px 14px; font-size: 0.83rem; align-items: center; }}
   .mini-tbl {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }}
   .mini-tbl th, .mini-tbl td {{ border-bottom: 1px solid #d5dfea; padding: 6px 8px; text-align: left; }}
@@ -1079,7 +1088,9 @@ def render_markdown_to_html(
                 old_t, _ = list_stack.pop()
                 html_parts.append(f"</{old_t}>")
             if not list_stack or list_stack[-1][1] < indent:
-                html_parts.append(f"<{tag}>")
+                # Text between numbered items closes the list, so carry the source number over.
+                start = f' start="{int(ol_m.group(1))}"' if ol_m and int(ol_m.group(1)) > 1 else ""
+                html_parts.append(f"<{tag}{start}>")
                 list_stack.append((tag, indent))
             cb_open = re.match(r"^\[ \]\s+(.*)$", item_txt)
             cb_done = re.match(r"^\[[xX]\]\s+(.*)$", item_txt)
@@ -1386,8 +1397,12 @@ def generate_all_deliverables(
     repo_root: str | Path = ".",
     author: str | None = AUTHOR,
     affiliation: str | None = AFFILIATION,
+    poster: bool = False,
 ) -> Dict[str, Path]:
-    """Generate cardstock print pack PDF, 15-slide HTML deck, 48x36 poster, Overleaf zip & paper preview."""
+    """Generate cardstock print pack PDF, 16-slide HTML deck, Overleaf zip & paper preview.
+
+    The poster text is written by hand in ``build_poster_48x36``, so the poster is rebuilt only on request.
+    """
     from manifold_chmc.geometry import export_cardstock_print_pack_pdf
 
     root = Path(repo_root)
@@ -1398,22 +1413,21 @@ def generate_all_deliverables(
     deck = build_presentation_deck_html(
         root / "exports/presentation_deck.html", repo_root=root, author=author, affiliation=affiliation
     )
-    p_pdf, p_png, p_svg = build_poster_48x36(
-        root / "exports/poster_48x36", repo_root=root, author=author, affiliation=affiliation
-    )
     zip_p = build_overleaf_bundle_zip(
         root / "exports/paper_overleaf.zip", repo_root=root, author=author, affiliation=affiliation
     )
     preview = build_paper_preview_html(root / "exports/paper_preview.html", repo_root=root)
-    return {
+    outputs = {
         "cardstock_print_pack_pdf": print_pack,
         "presentation_deck_html": deck,
-        "poster_pdf": p_pdf,
-        "poster_png": p_png,
-        "poster_svg": p_svg,
         "overleaf_zip": zip_p,
         "paper_preview_html": preview,
     }
+    if poster:
+        outputs["poster_pdf"], outputs["poster_png"], outputs["poster_svg"] = build_poster_48x36(
+            root / "exports/poster_48x36", repo_root=root, author=author, affiliation=affiliation
+        )
+    return outputs
 
 
 if __name__ == "__main__":
@@ -1424,8 +1438,11 @@ if __name__ == "__main__":
     parser.add_argument("--author", type=str, default=AUTHOR, help="Author name for deck, poster & Overleaf tex.")
     parser.add_argument("--affiliation", type=str, default=AFFILIATION, help="School/lab/advisor line.")
     parser.add_argument("--pdfs", action="store_true", help="Also render all readable Markdown docs & slide deck to PDFs.")
+    parser.add_argument("--poster", action="store_true", help="Also rebuild the poster (its text is hand-written).")
     cli = parser.parse_args()
-    outs = generate_all_deliverables(cli.repo_root, author=cli.author, affiliation=cli.affiliation)
+    outs = generate_all_deliverables(
+        cli.repo_root, author=cli.author, affiliation=cli.affiliation, poster=cli.poster
+    )
     if cli.pdfs:
         outs.update(export_all_readable_pdfs(cli.repo_root))
     for k, p in outs.items():

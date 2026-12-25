@@ -24,7 +24,10 @@ from manifold_chmc.physics import (
     ContactPairs,
     bar_energy,
     build_contact_pairs,
+    build_edge_face_pairs,
+    count_panel_crossings,
     dihedral_angles,
+    forbid_panel_crossings,
     hinge_energy,
     ipc_contact_energy,
     min_panel_distance,
@@ -279,21 +282,28 @@ def check_self_intersections(
     tol: float = 1e-6,
     chunk_size: int = 256,
 ) -> Tuple[float, int]:
-    """Evaluate minimum VF/EE panel separation and collision count across sampled states."""
+    """Minimum VF/EE panel separation, and the number of states with touching or crossed panels.
+
+    A state is a hit when two panels come within ``tol`` or when a panel edge passes through
+    another panel. ``contact_pairs`` must be the full list from ``build_contact_pairs``.
+    """
     flat = np.asarray(samples, dtype=np.float64).reshape((-1, n_verts, 3))
     if flat.shape[0] == 0:
         return float("inf"), 0
 
-    n_pairs = int(contact_pairs.vf_pairs.shape[0]) + int(contact_pairs.ee_pairs.shape[0])
+    ef_pairs = build_edge_face_pairs(contact_pairs)
+    n_pairs = int(contact_pairs.vf_pairs.shape[0]) + int(contact_pairs.ee_pairs.shape[0]) + len(ef_pairs)
     eff_chunk = max(1, min(int(chunk_size), 2_000_000 // max(n_pairs, 1)))
-    mind_fn = jax.jit(jax.vmap(lambda q: min_panel_distance(q, contact_pairs)))
+    check_fn = jax.jit(
+        jax.vmap(lambda q: (min_panel_distance(q, contact_pairs), count_panel_crossings(q, ef_pairs)))
+    )
     min_d = float("inf")
     n_hits = 0
     for start in range(0, flat.shape[0], eff_chunk):
         batch = jnp.asarray(flat[start : start + eff_chunk], dtype=jnp.float64)
-        dists = np.asarray(mind_fn(batch))
+        dists, crossings = (np.asarray(x) for x in check_fn(batch))
         min_d = min(min_d, float(np.min(dists)))
-        n_hits += int(np.sum(dists <= tol))
+        n_hits += int(np.sum((dists <= tol) | (crossings > 0)))
     return min_d, n_hits
 
 
@@ -885,8 +895,9 @@ def run_branch_coverage_benchmark(
 
     # 1. PT-CHMC (DEO)
     t0 = time.perf_counter()
+    u_guarded = forbid_panel_crossings(prob.potential_fn, prob.contact_pairs)
     pt = run_parallel_tempering_chmc(
-        prob.q0, prob.potential_fn, prob.constraint_fn, betas, keys[0],
+        prob.q0, u_guarded, prob.constraint_fn, betas, keys[0],
         n_rounds=n_rounds, n_chains=n_chains, step_size=dts, n_leapfrog=n_leapfrog,
         chmc_steps_per_swap=chmc_steps_per_swap, swap_scheme="deo", newton_iters=newton_iters,
         step_jitter=step_jitter,
@@ -912,7 +923,7 @@ def run_branch_coverage_benchmark(
     # 2. Single-temperature RATTLE-CHMC
     t0 = time.perf_counter()
     sc = run_chmc_chains(
-        prob.q0, prob.potential_fn, prob.constraint_fn, keys[1],
+        prob.q0, u_guarded, prob.constraint_fn, keys[1],
         n_samples=total_single_steps, n_chains=n_chains, step_size=float(dts[-1]),
         n_leapfrog=n_leapfrog, beta=beta_cold, newton_iters=newton_iters,
     )
@@ -1285,6 +1296,9 @@ def main() -> None:
     parser.add_argument("--stories", type=int, nargs="+", default=[1, 2])
     parser.add_argument("--out-json", type=str, default=None)
     args = parser.parse_args()
+    if args.out_json and Path(args.out_json).exists():
+        # The archived files also hold rows from longer runs that this command does not produce.
+        parser.error(f"{args.out_json} already exists; choose a new file name.")
 
     scaling: List[ScalingResult] = []
     branches: List[BranchCoverageResult] = []
