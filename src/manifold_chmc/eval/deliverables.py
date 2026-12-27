@@ -314,7 +314,7 @@ def build_presentation_deck_html(
           <div class="takeaway-row">
             <span><b>Kresling, both scored in the 0.3 mm model:</b> designed without contact ΔU={kz["energy_gap"]:+.1f}, stroke {kz["stroke"]:.3f}; designed with contact ΔU={ki["energy_gap"]:+.2f}, stroke {ki["stroke"]:.3f}. All four states are stable.</span>
             <span><b>60-DOF stent, same model:</b> without contact {sz["area_compaction_pct"]:.1f}% smaller outer area with |θ|²={sz["actuation_norm_sq"]:.1f}; with contact {si["area_compaction_pct"]:.1f}% with |θ|²={si["actuation_norm_sq"]:.1f}</span>
-            <span><b>Limit:</b> to snap, the diagonals must stretch {100 * snap_z["max_diagonal_stretch"]:.0f}% and {100 * snap_i["max_diagonal_stretch"]:.0f}%, more than cardstock usually gives.</span>
+            <span><b>Limit:</b> to snap, the diagonals must stretch {100 * snap_z["max_diagonal_stretch"]:.0f}% and {100 * snap_i["max_diagonal_stretch"]:.0f}%, more than cardstock usually gives. ΔU near 0 and the {si["area_compaction_pct"]:.0f}% are best cases that need panels to fold flat at the creases.</span>
           </div>
         </section>""",
         # Slide 10: Figure 6 (New Scientific Extensions!)
