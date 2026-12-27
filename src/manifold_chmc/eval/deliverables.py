@@ -558,10 +558,13 @@ def build_poster_48x36(
     pen_spread = pen_ch["obs_std"] / pen_rw10["obs_std"]
     sp_rows = [r for r in m["vj"].get("sparse_1000dof_scaling", []) if r["gram_solver"] == "banded_cholesky"]
     top_sp = max(sp_rows, key=lambda r: r["n_dofs"]) if sp_rows else m["vj"]["verlet_scaling"][-1]
-    k_same = m["p5"]["kresling_same_thick_physics_eval"]
-    s_same = m["st"]["same_thick_physics_eval"]
-    k_bal = abs(k_same["theta_zero_in_thick_physics"]["energy_gap"] / k_same["theta_ipc_in_thick_physics"]["energy_gap"])
-    s_act = s_same["theta_zero_in_thick_physics"]["actuation_norm_sq"] / s_same["theta_ipc_in_thick_physics"]["actuation_norm_sq"]
+    kz, ki = (m["p5"]["kresling_same_thick_physics_eval"][k] for k in ("theta_zero_in_thick_physics", "theta_ipc_in_thick_physics"))
+    sz, si = (m["st"]["same_thick_physics_eval"][k] for k in ("theta_zero_in_thick_physics", "theta_ipc_in_thick_physics"))
+    snap_z, snap_i = (m["p5"]["kresling_snap_paths"][k] for k in ("theta_zero_in_thick_physics", "theta_ipc_in_thick_physics"))
+    s_act = sz["actuation_norm_sq"] / si["actuation_norm_sq"]
+    k_bar = snap_z["barrier_to_collapse"] / snap_i["barrier_to_collapse"]
+    fe = m["p5"]["free_energy_design"]
+    conv = {r["n_dofs"]: r["rhat"] for r in m["vj"]["convergence_runs"]}
 
     # Render at 24 x 18 in (exact 48:36 aspect ratio, 150 DPI -> 3600 x 2700 px crisp PNG + vector PDF/SVG!)
     fig = plt.figure(figsize=(24.0, 18.0), dpi=150)
@@ -590,10 +593,10 @@ def build_poster_48x36(
             fontsize=13.5, color="#BCE0FD", ha="center", va="center", zorder=3)
 
     badges = [
-        (f"R-hat ≤ {max_rhat:.3f} · {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s", "Converged 12→243 DOFs (0 hits)"),
-        (f"{top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr)", f"Speed Test, RCM-Banded Verlet ({top_sp['pair_reduction_factor']:.0f}× prune)"),
+        (f"R-hat ≤ {max_rhat:.3f} · {min(esjd_ratios):.0f}–{max(esjd_ratios):.0f}× ESJD/s", "Converged 12→243 DOFs (no crossed panels)"),
+        (f"{top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr)", f"Long run R-hat {conv[1083]:.3f} · RCM-banded Verlet ({top_sp['pair_reduction_factor']:.0f}× prune)"),
         ("100% Branches (2/2, 4/4, 8/8)", f"vs. {tw['rw_s3']} PT-RW & {tw['lb_s3']} L-BFGS-B (3-story, equal time)"),
-        (f"{k_bal:.0f}× Balance · {s_act:.2f}× Less Act.", "Same-Thick-Physics IPC+IFT (err 2e-10)"),
+        (f"{k_bar:.1f}× Easier to Close", "Kresling designed with vs. without contact (0.3 mm model)"),
     ]
     for i, (bv, bl) in enumerate(badges):
         bx = 1.2 + i * 11.6
@@ -633,31 +636,31 @@ def build_poster_48x36(
         "  to M = {q ∈ R^3N : c(q)=0} (codimension ~85–90%). Penalty\n"
         f"  RW-MCMC collapses step size as O(k^-1/2): {pen_spread:,.0f}× less spread\n"
         "  at k=10^10 while still 4.2×10^6× looser off-manifold.\n\n"
-        "• Finite-Thickness Panel Contact: Zero-thickness kinematics invert\n"
-        "  creases past −180° (+174.5° Kresling, +151.9° stent); in real\n"
-        "  thick physics they lose bistability and waste 2.04× actuation.\n\n"
+        "• Finite-Thickness Panel Contact: Without contact, designs fold\n"
+        "  panels through each other. In a 0.3 mm model with contact they\n"
+        f"  lose their energy balance and need {s_act:.1f}× the stent actuation.\n\n"
         "• Disconnected Basins & Broken Gradients: ~30 k_BT snapping\n"
         "  barriers trap local/tempered-RW baselines, and MH accept/reject\n"
         "  steps cannot be naively backpropagated."
     )
     ax.text(0.85, 29.8, t1, fontsize=9.3, color="#1D2733", va="top", linespacing=1.35, zorder=4)
 
-    _box(0.5, 13.0, 11.1, 9.3, "2. Differentiable Physics (N5B8 + C² IPC)", "#0072B2")
+    _box(0.5, 13.0, 11.1, 9.3, "2. Differentiable Physics (N4B5 + C² IPC)", "#0072B2")
     t2 = (
-        "NaN-Safe N5B8 Bar–Hinge Elasticity:\n"
+        "NaN-Safe N4B5 Bar–Hinge Elasticity:\n"
         "  U_el(q) = ½ Σ k_e (||q_v - q_u|| - L_e^0)² + ½ Σ k_h wrap(φ_h - φ_h^0)²\n"
         "  Double-where guarded atan2 eliminates 0/0 NaNs at collapsed faces.\n\n"
         "Smooth C² Incremental Potential Contact (IPC) Log-Barrier:\n"
         "  b(d; d_hat, κ) = -κ (d - d_hat)² ln(d / d_hat)   for 0 < d < d_hat\n"
         "  • Exact 7-region VF (err 9.02e-13 vs SLSQP) & 9-region EE\n"
         "    (err 2.67e-15 vs 9-face KKT QP) + C¹ parallel-edge mollifier.\n"
-        "  • Diverges smoothly to +∞ as d → 0+ (strictly zero penetration)\n"
-        "    with continuous Hessian b''(d_hat) = 0.\n"
+        "  • Diverges smoothly to +∞ as d → 0+, with b''(d_hat) = 0. A guard\n"
+        "    rejects any step that jumps across it into crossed panels.\n"
         "  • Passes float64 jax.test_util.check_grads up to 96 DOFs.\n\n"
         "Head-to-Head vs. Quadratic Soft-Contact Penalty:\n"
-        "  • Soft quad (k=50) crushes Kresling to d=0.026; stiff quad\n"
-        "    (k≥5e3) loses 11.6% stroke. In hot PT-CHMC, quad (k=2500)\n"
-        "    crushes 26× closer to collision (0.00073 vs IPC 0.0191)."
+        "  • At 0.3 mm, 4 quadratic stiffnesses give designs as good as IPC\n"
+        "    (loss within 0.004). In PT-CHMC, only the softest (k=2,500)\n"
+        "    let panels touch or cross (134 of 14,400 states)."
     )
     ax.text(0.85, 21.3, t2, fontsize=9.0, color="#1D2733", va="top", linespacing=1.33, zorder=4)
 
@@ -672,10 +675,10 @@ def build_poster_48x36(
         "    + Lelièvre–Rousset–Stoltz reversibility check + ±20% step jitter.\n"
         "  • O(N) 3D Spatial-Hash Verlet Broad-Phase Replay: tracks max\n"
         "    per-vertex excursion on every intermediate leapfrog step;\n"
-        "    if 2 Δ_max ≥ skin, doubles skin and replays identically.\n"
+        "    if 2 Δ_max ≥ skin, widens skin and replays identically.\n"
         "  • Exact Analytical Sparse Gram + Pure-JAX RCM-Banded O(M b²)\n"
-        "    Cholesky (matches dense G to 8.88e-16): overtakes O(M³) past\n"
-        f"    M ≈ 800, scaling to {top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr, {(top_sp['total_vf_pairs']+top_sp['total_ee_pairs'])//1000:,}k pairs).\n\n"
+        "    Cholesky (matches dense G to 8.88e-16): slower than dense at\n"
+        f"    M = 462, faster at 806; runs to {top_sp['n_dofs']:,} DOFs ({top_sp['n_constraints']} constr, {(top_sp['total_vf_pairs']+top_sp['total_ee_pairs'])//1000:,}k pairs).\n\n"
         "Non-Reversible DEO Parallel Tempering (PT-CHMC):\n"
         "  Alternating even/odd swaps give ballistic O(K) round-trip rates\n"
         f"  ({tw['pt_rt']} RT) and uncover curved-manifold entropic\n"
@@ -694,11 +697,11 @@ def build_poster_48x36(
         fontsize=8.3, color="#1E3A5F", ha="center", va="center", fontweight="bold", linespacing=1.35, zorder=4,
     )
 
-    _box(12.4, 11.1, 23.2, 11.6, "5. Multi-Stable Branch Discovery (9 Methods) & Scientific Extensions (Entropic / Contact / 1,083-DOF Speed Test)", "#0E2944")
+    _box(12.4, 11.1, 23.2, 11.6, "5. Multi-Stable Branch Discovery (9 Methods) & Scientific Extensions (Entropic / Contact / 1,083 DOFs)", "#0E2944")
     _place_img(figs_dir / "fig2_branch_discovery.png", 12.55, 16.75, 22.9, 4.95)
     _place_img(figs_dir / "fig6_extensions_validation.png", 12.55, 11.35, 22.9, 5.30)
 
-    _box(12.4, 0.7, 23.2, 9.9, "6. Differentiable Inverse Design: Free-Energy Programming & Same-Thick-Physics Kresling / 60-DOF Stent", "#009E73")
+    _box(12.4, 0.7, 23.2, 9.9, "6. Differentiable Inverse Design: Free-Energy Programming & Kresling / 60-DOF Stent for 0.3 mm Cardstock", "#009E73")
     _place_img(figs_dir / "fig3_inverse_design_thickness.png", 12.55, 0.95, 22.9, 8.65)
 
     # --- RIGHT PANEL (x = 36.4 .. 47.5) ---
@@ -708,15 +711,15 @@ def build_poster_48x36(
         "   ∇_θ F_k(θ) = E_{π^(k)}[∇_θ U_θ(q)]\n"
         "   ∇_θ KL(p* || p) = β (p* - p)(∇_θ F_B - ∇_θ F_A)\n"
         "   • Independent validation (100% deployed start):\n"
-        "     P_col: 0.618 → 0.852 (target 0.80, 0 hits).\n\n"
+        f"     P_col: {fe['init_prob_col']:.3f} → {fe['final_prob_col']:.3f} ± {fe['final_prob_col_std_err']:.3f} (target 0.80).\n\n"
         "2. KKT Implicit Function Theorem (IFT) Adjoint:\n"
         "   [H_qq  J_q^T; J_q  0] [v_q; v_λ] = [∇_q L; 0]\n"
         "   • Verified vs. central FD (float64):\n"
         "     24-DOF Kresling: max_err = 1.126e-08\n"
         "     60-DOF Stent:    max_err = 2.036e-10\n\n"
-        "3. Non-Tautological Same-Thick-Physics Eval (κ=500):\n"
-        f"   • Kresling: θ_zero ΔU=+64.6 vs θ_IPC −0.11 ({k_bal:.0f}×)\n"
-        f"   • Stent: θ_zero wastes {s_act:.2f}× actuation & 4.62× contact E"
+        "3. Both Designs Scored in One 0.3 mm Contact Model:\n"
+        f"   • Kresling ΔU: {kz['energy_gap']:+.1f} without contact, {ki['energy_gap']:+.2f} with (best case)\n"
+        f"   • Stent: area −{si['area_compaction_pct']:.0f}% at most; {s_act:.1f}× |θ|² without contact"
     )
     ax.text(36.75, 29.85, t7, fontsize=9.1, color="#1D2733", va="top", linespacing=1.35, zorder=4)
 
@@ -724,9 +727,9 @@ def build_poster_48x36(
     _place_img(figs_dir / "fig4_crease_patterns.png", 36.6, 12.1, 10.7, 7.8)
     t8 = (
         "• Isometric unfolding error ≤ 1.3×10^-15 · 9 watertight .stl meshes.\n"
-        "• 7-page 1:1 calibrated print pack (cardstock_print_pack.pdf).\n"
-        "• Status: Predicted jam (A, 8M/0V) vs. snap (B, 4M/4V) & stent\n"
-        "  radial arrest (-35.8% area); blind tabletop test pending build."
+        "• 8-page 1:1 calibrated print pack (cardstock_print_pack.pdf).\n"
+        f"• Status: not yet folded. Model: A needs {k_bar:.1f}× more energy to close than B.\n"
+        f"  Diagonals must stretch {100 * snap_z['max_diagonal_stretch']:.0f}% / {100 * snap_i['max_diagonal_stretch']:.0f}%, so either may crumple."
     )
     ax.text(36.75, 11.8, t8, fontsize=8.65, color="#1D2733", va="top", linespacing=1.34, zorder=4)
 
@@ -734,13 +737,13 @@ def build_poster_48x36(
     t9 = (
         "Automated Verification: 43/43 float64 pytest checks passing (exact\n"
         "grads, QP distances, IPC friction, RATTLE reversibility, Hausdorff,\n"
-        "jitter unbiasedness, KKT-IFT, NiTi stent, S=2 logic & RCM banded).\n\n"
-        "Extensions & Limitations: IPC dry friction (W_diss=23.9), 60-DOF\n"
-        "NiTi stent (20→37°C, +56% area) & S=2 logic (barriers 7.7 < 11.7);\n"
-        "tabletop cardstock measurements & crease plasticity pending.\n\n"
+        "jitter unbiasedness, KKT-IFT, thermal stent, S=2 logic & RCM banded).\n\n"
+        "Extensions & Limitations: IPC dry friction (W_diss=23.9), thermal stent\n"
+        "(simplified NiTi law, 20→37°C, +56% area), S=2 logic (barriers 7.7 < 11.7).\n"
+        "Contact beside creases is not modelled. Fold test not yet done.\n\n"
         "Key References: [1] Andersen (1983) RATTLE · [2] Lelièvre et al.\n"
         "(2019) Constrained HMC · [3] Syed et al. (2022) Non-Reversible PT\n"
-        "[4] Liu & Paulino (2017) N5B8 · [5] Li et al. (2020) IPC ·\n"
+        "[4] Liu & Paulino (2017) bar-and-hinge · [5] Li et al. (2020) IPC ·\n"
         "[6] Kuribayashi et al. (2006) Waterbomb Stent."
     )
     ax.text(36.75, 7.8, t9, fontsize=8.8, color="#1D2733", va="top", linespacing=1.35, zorder=4)

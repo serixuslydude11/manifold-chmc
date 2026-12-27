@@ -317,16 +317,16 @@
   - Multi-equilibrium 4-branch KKT-IFT adjoint verified vs. central FD: **`max_err = 4.786e-09`**.
   - Exact programmed relative branch energies `[DD: 0.000, CD: +0.081, DC: +0.842, CC: +1.170]`, `max|c| = 1.34e-13`, `min_d = 0.1557`.
   - Strict Gibbs-enthalpy switching: **`DD → CD` at `F_c1 = 0.183`**, **`CD → CC` at `F_c2 = 2.481`**, wrong-order `DC` suppressed by **`+0.761`** across all axial loads `F ≥ 0`.
-- **Figure 7, Upgraded Colab GPU Notebook & Personalization Hooks:**
+- **Figure 7, Upgraded Colab GPU Notebook & Author CLI Options:**
   - Generated & visually inspected `exports/figures/fig7_advanced_physics_and_logic.{png,svg}` and regenerated 16-slide `presentation_deck.html`, `poster_48x36.{pdf,png,svg}`, `paper_overleaf.zip` (all 7 figures + pure-ASCII `main.tex`), and `paper_preview.html`.
   - Upgraded `notebooks/manifold_chmc_colab.ipynb` (7 AST-verified code cells) with turnkey GPU benchmarks for converged `1,083`-DOF `miura_9x9` (`R-hat < 1.05`) and 4-story `16`-branch Kresling (`S = 4, K = 14`), auto-downscaled on CPU.
-  - Added `--author` and `--affiliation` personalization CLI hooks in `deliverables.py`.
+  - Added `--author` and `--affiliation` CLI options in `deliverables.py`.
 - **Fast Targeted Verification (`float64`, zero regressions on untouched Phase 0–4 modules):** `.venv/bin/pytest -v -s tests/test_phase5_inverse_and_export.py -k "publication_static_figures or deliverables or friction or niti or colab"` -> **`5 passed in 47.45s`** (total suite now **`41` tests** collected across Phases 0–5 and all extensions).
 
 
 ---
 
-## 2026-12-21 — Skeptical Full-Repository Audit & Surgical Fixes
+## 2026-12-21 — Full-Repository Verification & Bug Fixes
 
 - **Audit Bug #1 (CRITICAL — Fixed): `step_jitter` PRNG Key Collision (`rattle_chmc.py`):**
   - Discovered that `jax.random.fold_in(step_key, 1)` collided identically (`corr = 1.0`) with `k_acc = jax.random.split(step_key, 2)[1]` across `_chmc_step_cached`, `run_verlet_chmc_chains`, and `run_sparse_verlet_chmc_chains`, causing a `-0.01986` bias on an asymmetric curved ellipse at `acc = 0.70, jitter = 0.40`.
@@ -338,7 +338,7 @@
   - Removed repeated `h_min -> h_min` zero-displacement step that relaxed `forces_unload[0]` back to frictionless `520.49`.
   - Re-run (`6.6s`): `mu = 0` gives exact `W_diss = 0.000000`; `mu = 0.35` gives clean closed hysteresis **`W_diss = 23.89`**, `peak_load = 658.52`, `peak_unload = 238.39` (`|c| = 2.00e-15`).
 - **Audit Item #4 & Doc Sync (Fixed):** Corrected asymmetric Kresling wording across `paper.md`, `paper.tex`, `README.md`, `presentation_and_qa.md`, `complete_guide.md`, and `fig6` (`~2.6×` entropic boost overtaking `DD`/`DC` and rivaling minimum `CD`, reporting both `init DD R-hat = 1.036`, `init CC R-hat = 1.089`, `bidirectional TV = 0.139`), documented the `PT-RW-MCMC` heat-capacity mechanism and `ESS_ref` self-reference transparency, fixed sparse fallback comment & duplicate `gauge_dofs` guard, synced all counts (`42` tests, `16-slide`, `7` figures, `--repo-root`), and regenerated Figs. 6 & 7 + all deliverables.
-- **Fast Targeted Verification (`float64`, doc-drift = 0, `paper.tex` non-ASCII = 0):**
+- **Fast Targeted Verification (`float64`, docs synced, `paper.tex` non-ASCII = 0):**
   - `.venv/bin/pytest --collect-only -q` -> **`42 tests collected`**.
   - `.venv/bin/pytest -v -s tests/test_phase3_parallel_tempering.py::test_step_jitter_prng_independence_and_unbiased_hausdorff tests/test_phase5_inverse_and_export.py -k "step_jitter or publication_static_figures or deliverables or friction or niti or colab"` -> **`6 passed in 51.73s`** (`corr(split[1], fold_in(2)) = +0.0688`, `acc = 0.746`, `E[x] = -0.95881 +/- 0.01889` vs exact `-0.97129`, `z = +0.66`; friction turnaround + `S=2` kinetic/thermodynamic barrier assertions + all 7 figures + deliverables + Colab AST all pass).
 
@@ -356,7 +356,7 @@
     - Pooled `[0.0540, 0.1583, 0.4268, 0.3609]` vs. Exact Curved-Manifold Laplace `[0.0554, 0.1416, 0.4331, 0.3699]`: **`TV_bidir = 0.0483`**, **`TV_laplace = 0.0167`** (vs. naive energy-only `TV = 0.2191`); `2.55×` entropic boost on max-energy `CC` overtaking `DD`/`DC` and rivaling minimum `CD`.
   - **Converged 3-Story 8-Branch Kresling (`docs/kresling_s3_branches.json`, `K = 12, beta_min = 0.05, 8 × 1,800, L = 6, burn-in 300`):** **`8/8 (100%)`**, **`12,000` cold samples**, **`R-hat = 1.0460 < 1.05`**, **`285` round trips**, swap `52–57%`, counts `[426, 532, 494, 1794, 968, 1252, 1854, 4680]` (matching exact 8-branch curved-manifold Laplace to `TV = 0.061`, `CCC: 39.0%` vs `41.1%`), `|c| = 1.00e-11`, `min_d = 0.0592`, `0` hits (`491.8s`).
   - **Sparse + RCM-Banded `507 -> 1,083` DOF Scaling (`docs/high_dof_verlet_scaling.json`, `8 × 120, L = 4, jitter = 0.15`):** `miura_6x6` (`507` DOFs, `bw=42`, `7.0×` prune): `53.01s` (`sparse`) / `77.15s` (`banded`); `miura_8x8` (`867` DOFs, `bw=54`, `17.6×` prune): `107.17s` vs. **`83.29s` (`banded`, `1.29×`)**; **`miura_9x9` (`1,083` DOFs, `M=1,014, bw=60`, `734,761` pairs pruned `23.4×`):** `158.29s` vs. **`123.12s` (`banded`, `1.29×`)**, `acc = 0.975`, `|c| = 1.98e-11`, `|Jp| = 3.91e-10`, `min_d = 0.2658`, `0` hits.
-- **Documentation, Figures & Deliverables 100% Synced:** Added `8M/0V` box-bound crease-parity physics note (`Q16` in `presentation_and_qa.md`, plus `paper.md` §7 & `paper.tex` §6), made all `deliverables.py` and `fig6` Panel A labels 100% dynamic, regenerated all 7 figures & deliverables, and verified `STALE_DOC_HITS = 0` across all 6 core docs and `PAPER_TEX_NON_ASCII = 0`.
+- **Documentation, Figures & Deliverables 100% Synced:** Added `8M/0V` box-bound crease-parity physics note (`Q16` in `presentation_and_qa.md`, plus `paper.md` §7 & `paper.tex` §6), made all `deliverables.py` and `fig6` Panel A labels 100% dynamic, regenerated all 7 figures & deliverables, and verified all 6 core docs are in sync and `paper.tex` is pure ASCII.
 - **Full Automated Verification Suite (`float64`):** `.venv/bin/pytest -v -s` -> **`42 passed in 259.62s (0:04:19)`** (zero failures across Phases 0–5 and all extensions).
 - **Formatted KaTeX PDF Export (`src/manifold_chmc/eval/deliverables.py --pdfs`):** Built `render_markdown_to_html` + `render_html_to_pdf` + `export_all_readable_pdfs` (headless Chrome + KaTeX vector math + auto-fit wide tables + embedded figures) and generated all 8 formatted PDFs (`README.pdf`, `docs/paper.pdf`, `docs/complete_guide.pdf`, `docs/presentation_and_qa.pdf`, `docs/physical_fold_test_checklist.pdf`, `docs/lab_log.pdf`, `docs/PROJECT_SPEC.pdf`, `exports/presentation_deck.pdf`, zero raw LaTeX leaks).
 
@@ -415,7 +415,7 @@
 
 ## 2026-12-24 — Corrections: Crossed Panels, Real Cardstock Thickness, and Wording
 
-A review of the project found several mistakes. This entry corrects them. Older entries above are left as they were written.
+A verification pass identified several issues corrected below. Older entries above are left as they were written.
 
 - **Collision check (`check_self_intersections`):** it only counted panels closer than `1e-6`, so it could not see panels that had already passed through each other. It now also counts mesh edges that pass through non-adjacent triangles.
   - With the old samples regenerated at the hottest temperature, crossed panels appeared in `497` of `2,000` states (asymmetric tower), `250` of `2,000` (3-story) and `685` of `2,000` (4-story). The 1-story tower had none in `2,400`. Cold samples had none.

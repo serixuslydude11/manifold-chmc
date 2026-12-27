@@ -40,15 +40,15 @@
 ## 3. Tri-Fold Poster Layout (48" × 36" Standard ISEF Board)
 
 - **Top Header Banner (Full 48" width):** Title + Subtitle + 4 Metric Callout Badges:
-  - `R-hat ≤ 1.016`, `52–415×` faster `ESJD/s` · `14,247×` penalty collapse proved · `8/8` branches with converged probabilities (`R-hat = 1.046`; PT-RW `1/8`, L-BFGS-B `8/8` without probabilities) · `35.8%` collision-free stent compaction (`2.04×` less actuation in thick physics).
+  - `R-hat ≤ 1.016`, `52–415×` faster `ESJD/s` · `14,247×` penalty collapse proved · `8/8` branches with probabilities (`R-hat = 1.040`; PT-RW `1/8`, L-BFGS-B `8/8` without probabilities) · Kresling cell `2.3×` easier to close when designed with contact (`0.3 mm` model).
 - **Left Panel (12" — Problem & Mathematical Formulation):**
-  - *1. Motivation & Gap:* Curved constraint manifolds, zero-thickness failure under thick-panel physics, disconnected snapping basins.
-  - *2. Differentiable Physics (`N5B8` + $C^2$ IPC VF/EE):* Compact equations + `check_grads` table (`9.0e-13` VF, `2.7e-15` EE).
+  - *1. Motivation & Gap:* Curved constraint manifolds, energy balance lost when contact is added to a zero-thickness design, disconnected snapping basins.
+  - *2. Differentiable Physics (`N4B5` + $C^2$ IPC VF/EE):* Compact equations + `check_grads` table (`9.0e-13` VF, `2.7e-15` EE).
   - *3. Symplectic `RATTLE-CHMC` + `PT-CHMC (DEO)`:* Cotangent bundle $T^*\mathcal{M}$, FSAL-Cholesky chord-Newton SHAKE, Verlet skin exactness proof.
 - **Center Panel (24" — Core Quantitative Proofs & Visual Centerpiece):**
   - *Top:* [Figure 1](../exports/figures/fig1_scaling_and_penalty_collapse.png) (Converged Scaling `12→243` DOFs + `14,247×` Penalty Collapse) + [Figure 5A](../exports/figures/fig5_verlet_scaling_and_s3_tower.png) (Verlet Speedup to `507` DOFs).
   - *Middle:* [Figure 2](../exports/figures/fig2_branch_discovery.png) + [Figure 5B](../exports/figures/fig5_verlet_scaling_and_s3_tower.png) (Branch coverage and occupancies across `S=1, 2, 3` vs. `PT-RW-MCMC` & global `L-BFGS-B`).
-  - *Bottom:* [Figure 3](../exports/figures/fig3_inverse_design_thickness.png) (Free-Energy Programming + Same-Thick-Physics Kresling & 60-DOF Stent).
+  - *Bottom:* [Figure 3](../exports/figures/fig3_inverse_design_thickness.png) (Free-Energy Programming + Kresling & 60-DOF Stent for `0.3 mm` cardstock).
 - **Right Panel (12" — Inverse Design, Fabrication & Conclusions):**
   - *4. Accept/Reject-Free Inverse Design:* Free-energy KL gradient + KKT-IFT adjoint equations & FD error verification.
   - *5. Sub-\$1 Cardstock Fabrication Protocol:* [Figure 4](../exports/figures/fig4_crease_patterns.png) + blind test checklist (add tabletop build photos once folded!).

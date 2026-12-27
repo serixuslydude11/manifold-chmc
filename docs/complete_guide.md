@@ -34,11 +34,11 @@ Plain random-walk MCMC on zero-thickness origami/linkages already won a top priz
 - Non-reversible parallel tempering (`PT-CHMC`) mapping $100\%$ of disconnected snapping branches ($2/2$, $4/4$, $8/8$),
 - Exact accept/reject-free inverse design with printable sub-\$1 cardstock templates and a blind tabletop verification checklist ([physical_fold_test_checklist.md](physical_fold_test_checklist.md), physical testing not yet performed).
 
-### 1.3 Hard Engineering Stack & Four Non-Negotiable Invariants
+### 1.3 Engineering Stack & Core Verification Invariants
 - **Hardware & Budget:** \$0 budget, `0 MB` external datasets; built and benchmarked locally on Apple Silicon (`arm64`, macOS) CPU-only with optional free Google Colab GPU support.
 - **Virtual Environment (`.venv/`):** Python `3.15.0`, `jax 0.12.1`, `numpy 2.5.5`, `scipy 1.18.1`, `pytest 9.2.0`, `optax 0.2.9`, `plotly 7.2.0`, `trimesh 5.2.5`, `matplotlib 3.11.2`.
 - **Precision:** Strict `jax.config.update("jax_enable_x64", True)` everywhere (`float64`).
-- **Four Non-Negotiable Verification Rules:**
+- **Core Verification Invariants:**
   1. **Gradient Fidelity:** Every physics energy term passes `jax.test_util.check_grads(..., order=1, modes=["rev"], rtol=1e-5, atol=1e-6)` in `float64`.
   2. **Manifold & Tangent Invariants:** Every `RATTLE` step satisfies $\|c(q)\|_\infty < 10^{-6}$ and $\|J(q)p\|_\infty < 10^{-6}$ (in practice achieved at $10^{-16}\text{–}10^{-10}$).
   3. **Symplectic Time-Reversibility:** Integrating forward $L$ steps, negating $p \to -p$, and integrating backward $L$ steps returns to $(q_0, -p_0)$ within $< 10^{-5}$, and every CHMC proposal enforces the Lelièvre–Rousset–Stoltz reversibility check.
@@ -239,7 +239,7 @@ manifold-chmc/
 - **`benchmarks.py`**: Multi-chain Vehtari/Gelman Geyer-IPS `compute_ess`, pooled-bias-corrected `compute_reference_ess`, physical `compute_esjd`, split `compute_rhat`, chunked `check_self_intersections`, `compute_branch_coverage`, problem factories (`hinge_1` 12 DOFs → `miura_4x4` 243 DOFs and arbitrary `miura_RxC`, arbitrary-story alternating Kresling towers), `.lower().compile()` timing + Verlet dispatch in `run_scaling_benchmark`, 9-method `run_branch_coverage_benchmark` (with `near_exact < 0.05` RMS filtering, `PT-RW-MCMC`, and `L-BFGS-B` global `R=64`; `tower_reruns.py` replaces the `S=2`, `S=3`, and asymmetric tempered/global baselines with budget-matched runs), `run_penalty_sweep_benchmark`, Markdown/JSON formatters, and CLI (`--mode scaling|branches|penalty|all`).
 - **`visualize.py`**: `plot_origami_mesh_3d` (panels + colored boundary/mountain/valley creases), `plot_folding_animation_3d` (global bounding box preventing camera jump, Play/Pause + frame slider), and `plot_benchmark_summary`.
 - **`figures.py`**: Generates 7 colorblind-safe (Okabe–Ito palette) 300 DPI `.png` + vector `.svg` figures strictly from archived JSON measurements and live isometric unfoldings (`generate_all_figures`).
-- **`deliverables.py`**: Generates the offline 16-slide HTML5 presentation deck (`exports/presentation_deck.html`), print-ready 48"×36" ISEF tri-fold poster (`exports/poster_48x36.{pdf,png,svg}`, only with `--poster`), one-click Overleaf bundle (`exports/paper_overleaf.zip`), and styled HTML manuscript preview (`exports/paper_preview.html`) with optional `--author` / `--affiliation` personalization.
+- **`deliverables.py`**: Generates the offline 16-slide HTML5 presentation deck (`exports/presentation_deck.html`), print-ready 48"×36" ISEF tri-fold poster (`exports/poster_48x36.{pdf,png,svg}`, only with `--poster`), one-click Overleaf bundle (`exports/paper_overleaf.zip`), and styled HTML manuscript preview (`exports/paper_preview.html`) with optional `--author` / `--affiliation` CLI flags.
 
 ---
 

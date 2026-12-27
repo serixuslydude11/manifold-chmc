@@ -62,3 +62,4 @@ Using 24 chains initialized symmetrically (half deployed, half collapsed) with l
 - `tests/test_warm_towers.py`: unit and archived-agreement checks.
 - `docs/warm_towers.json`: complete per-state and per-temperature metrics.
 - `docs/warm_towers.png`: summary plot across all four towers.
+- Manuscript integration target: `docs/paper.md` Section 5.2 (following the equilibrium-distribution paragraph).
